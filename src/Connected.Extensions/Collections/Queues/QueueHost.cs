@@ -78,7 +78,7 @@ public abstract class QueueHost<TEntity, TCache>
 			 * Retrieve dequeue candidates and allow derived classes to post-process them
 			 * before dispatching.
 			 */
-			var items = await Query(cache, scope.ServiceProvider.GetRequiredService<IStorageProvider>(), scope.ServiceProvider);
+			var items = await Query(cache, scope.ServiceProvider.GetRequiredService<IStorageProvider>());
 
 			items = await OnDequeued(items);
 
@@ -154,7 +154,7 @@ public abstract class QueueHost<TEntity, TCache>
 	/// <returns>A task representing the asynchronous operation.</returns>
 	/// <remarks>
 	/// Derived hosts can override this method to settle the work the message stood for, for example to mark it as failed.
-	/// An exception thrown here is logged and does not prevent the message from being deleted.
+	/// The handler runs in a scope of its own. When it throws, the exception is logged and the message is kept and offered again in the next cycle.
 	/// </remarks>
 	protected virtual async Task OnDiscarded(IServiceProvider services, TEntity message)
 	{
@@ -167,12 +167,12 @@ public abstract class QueueHost<TEntity, TCache>
 	/// <param name="cache">The queue cache used for candidate discovery and synchronization.</param>
 	/// <param name="storage">The storage provider used for visibility updates.</param>
 	/// <returns>An immutable list of reserved messages ready for dispatch.</returns>
-	private async Task<IImmutableList<TEntity>> Query(IQueueMessageCache cache, IStorageProvider storage, IServiceProvider services)
+	private async Task<IImmutableList<TEntity>> Query(IQueueMessageCache cache, IStorageProvider storage)
 	{
 		/*
 		 * First, retrieve candidates.
 		 */
-		var targets = await SelectTargets(cache, storage, services);
+		var targets = await SelectTargets(cache, storage);
 
 		if (targets.Count == 0)
 			return [];
@@ -251,9 +251,8 @@ public abstract class QueueHost<TEntity, TCache>
 	/// </summary>
 	/// <param name="cache">The queue cache containing candidate messages.</param>
 	/// <param name="storage">The storage provider used for cleanup of invalid messages.</param>
-	/// <param name="services">The service provider of the polling cycle, passed to <see cref="OnDiscarded"/>.</param>
 	/// <returns>A list of selected message candidates.</returns>
-	private async Task<List<TEntity>> SelectTargets(IQueueMessageCache cache, IStorageProvider storage, IServiceProvider services)
+	private async Task<List<TEntity>> SelectTargets(IQueueMessageCache cache, IStorageProvider storage)
 	{
 		/*
 		 * First, let's make a call that will return all messages for the requested queue.
@@ -273,7 +272,11 @@ public abstract class QueueHost<TEntity, TCache>
 			 * We don't have a cleanup task so this is a good place to check if the message
 			 * is invalid.
 			 */
-			if (i.Action is null || i.Expire <= DateTimeOffset.UtcNow || i.DequeueCount >= i.MaxDequeueCount)
+			/*
+			 * A message that is still invisible is being processed right now. Its action settles it (a postponed
+			 * retry, the last attempt), so it is only discarded once it is visible again and nobody took it.
+			 */
+			if (i.Action is null || ((i.Expire <= DateTimeOffset.UtcNow || i.DequeueCount >= i.MaxDequeueCount) && i.NextVisible <= DateTimeOffset.UtcNow))
 			{
 				var instance = typeof(TEntity).CreateInstance();
 
@@ -283,22 +286,15 @@ public abstract class QueueHost<TEntity, TCache>
 				instance.GetType().GetProperty(nameof(IQueueMessage.Id))?.SetValue(instance, i.Id);
 				instance.GetType().GetProperty(nameof(IQueueMessage.State))?.SetValue(instance, State.Delete);
 
-				/*
-				 * A message that is still invisible is being processed right now; its action settles it. Only the
-				 * ones that were left behind are reported, so the owner can mark the work as failed.
-				 */
-				if (i.NextVisible <= DateTimeOffset.UtcNow && i is TEntity discarded)
+				if (i is TEntity discarded)
 				{
 					Logger?.LogWarning("Queue message {Id} discarded (action {Action}, expire {Expire}, dequeue {Count}/{Max}).", i.Id, i.Action?.Name, i.Expire, i.DequeueCount, i.MaxDequeueCount);
 
-					try
-					{
-						await OnDiscarded(services, discarded);
-					}
-					catch (Exception ex)
-					{
-						Logger?.LogError(ex, "Queue message {Id} discard handler failed.", i.Id);
-					}
+					/*
+					 * The owner could not settle the work. Keep the message, it is offered again in the next cycle.
+					 */
+					if (!await Discard(discarded))
+						continue;
 				}
 
 				/*
@@ -361,6 +357,36 @@ public abstract class QueueHost<TEntity, TCache>
 		 * Return only a subset of results, not more than caller requested.
 		 */
 		return [.. ordered.Take(Dispatcher.Available)];
+	}
+
+	/// <summary>
+	/// Lets <see cref="OnDiscarded"/> settle the work of a message that is about to be deleted.
+	/// </summary>
+	/// <param name="message">The message that is about to be deleted.</param>
+	/// <returns><see langword="true"/> when the message can be deleted; <see langword="false"/> when the handler failed.</returns>
+	/// <remarks>
+	/// The handler runs in a scope of its own and is committed on its own, so its failure neither poisons nor is undone
+	/// by the transaction of the polling cycle.
+	/// </remarks>
+	private async Task<bool> Discard(TEntity message)
+	{
+		await using var scope = await Scope.Create().WithSystemIdentity();
+
+		try
+		{
+			await OnDiscarded(scope.ServiceProvider, message);
+			await scope.Commit();
+
+			return true;
+		}
+		catch (Exception ex)
+		{
+			await scope.Rollback();
+
+			Logger?.LogError(ex, "Queue message {Id} discard handler failed.", message.Id);
+
+			return false;
+		}
 	}
 
 	/// <summary>
