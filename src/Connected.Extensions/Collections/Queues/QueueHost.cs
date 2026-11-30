@@ -220,7 +220,13 @@ public abstract class QueueHost<TEntity, TCache>
 					 */
 					await cache.Refresh(entity.Id);
 
-					var cached = (await cache.Select(entity.Id)).Required();
+					var cached = await cache.Select(entity.Id);
+
+					/*
+					 * The row is gone (deleted elsewhere). The refresh dropped it from the cache; there is nothing to dequeue.
+					 */
+					if (cached is null)
+						throw new MessageNotVisibleException();
 
 					/*
 					 * The row moved on since it was cached: a retry was postponed or the message is still pinged by its
@@ -288,17 +294,30 @@ public abstract class QueueHost<TEntity, TCache>
 		var targets = new List<TEntity>();
 		int? priority = null;
 
-		foreach (var i in items)
+		foreach (var cached in items)
 		{
+			var i = cached;
+
+			/*
+			 * The cached row can be stale: a job's pings and a postpone are cached in its own scope, which is dropped
+			 * when the job fails. Before anything is discarded the row is read again, so a message that is still being
+			 * processed, or was postponed, is not deleted by its old state.
+			 */
+			if (Abandoned(i) && i.Action is not null)
+			{
+				await cache.Refresh(i.Id);
+
+				if (await cache.Select(i.Id) is not IQueueMessage fresh)
+					continue;
+
+				i = fresh;
+			}
+
 			/*
 			 * We don't have a cleanup task so this is a good place to check if the message
 			 * is invalid.
 			 */
-			/*
-			 * A message that is still invisible is being processed right now. Its action settles it (a postponed
-			 * retry, the last attempt), so it is only discarded once it is visible again and nobody took it.
-			 */
-			if (i.Action is null || ((i.Expire <= DateTimeOffset.UtcNow || i.DequeueCount >= i.MaxDequeueCount) && i.NextVisible <= DateTimeOffset.UtcNow))
+			if (Abandoned(i))
 			{
 				var instance = typeof(TEntity).CreateInstance();
 
@@ -379,6 +398,20 @@ public abstract class QueueHost<TEntity, TCache>
 		 * Return only a subset of results, not more than caller requested.
 		 */
 		return [.. ordered.Take(Dispatcher.Available)];
+	}
+
+	/// <summary>
+	/// Determines whether a message was left behind: it has no action, or it expired or ran out of dequeues and is not
+	/// being processed right now.
+	/// </summary>
+	/// <remarks>
+	/// A message that is still invisible is being processed. Its action settles it (a postponed retry, the last
+	/// attempt), so it is only discarded once it is visible again and nobody took it.
+	/// </remarks>
+	private static bool Abandoned(IQueueMessage message)
+	{
+		return message.Action is null
+			|| ((message.Expire <= DateTimeOffset.UtcNow || message.DequeueCount >= message.MaxDequeueCount) && message.NextVisible <= DateTimeOffset.UtcNow);
 	}
 
 	/// <summary>
