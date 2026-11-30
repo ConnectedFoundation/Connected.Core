@@ -146,6 +146,8 @@ public abstract class QueueAction<TDto>
 	/// <remarks>
 	/// Use it from an action that is about to fail and wants the retry to happen later than the default visibility window.
 	/// The message's expiration is moved forward when needed so the message does not expire before it becomes visible again.
+	/// The action must still fail (throw) after postponing: when it completes normally the message is deleted.
+	/// The delay is limited to between one second and 30 days.
 	/// If the callback is not set (which should not occur in normal operation), this method completes without error.
 	/// </remarks>
 	protected async Task Postpone(TimeSpan delay)

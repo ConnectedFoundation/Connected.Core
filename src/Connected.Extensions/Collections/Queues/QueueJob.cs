@@ -410,10 +410,17 @@ internal sealed class QueueJob<TEntity, TCache>(IStorageProvider storage, TCache
 	/// <returns>A task representing the asynchronous operation.</returns>
 	public async Task Postpone(TimeSpan delay)
 	{
-		await Serialized(() => Reschedule(delay < MinPostpone ? MinPostpone : delay > MaxPostpone ? MaxPostpone : delay), true);
+		await Serialized(async () =>
+		{
+			/*
+			 * Pings are suppressed only when the retry was actually written; the message may be gone already.
+			 */
+			if (await Reschedule(delay < MinPostpone ? MinPostpone : delay > MaxPostpone ? MaxPostpone : delay))
+				_postponed = true;
+		}, true);
 	}
 
-	private async Task Reschedule(TimeSpan? delay)
+	private async Task<bool> Reschedule(TimeSpan? delay)
 	{
 		/*
 		 * Retrieve the current message state from cache using the pop receipt.
@@ -421,7 +428,7 @@ internal sealed class QueueJob<TEntity, TCache>(IStorageProvider storage, TCache
 		var existing = await Select();
 
 		if (existing == null)
-			return;
+			return false;
 
 		var modified = existing.Clone();
 
@@ -470,6 +477,8 @@ internal sealed class QueueJob<TEntity, TCache>(IStorageProvider storage, TCache
 		 */
 		if (modified is not null)
 			await cache.Refresh(modified.Id);
+
+		return modified is not null;
 	}
 
 	private async Task<TEntity?> Select()
@@ -501,9 +510,6 @@ internal sealed class QueueJob<TEntity, TCache>(IStorageProvider storage, TCache
 				return;
 
 			await work();
-
-			if (postponing)
-				_postponed = true;
 		}
 		finally
 		{

@@ -42,6 +42,9 @@ public abstract class QueueHost<TEntity, TCache>
 		};
 	}
 
+	private const int MaxDiscardAttempts = 3;
+	private readonly ConcurrentDictionary<long, int> _discardFailures = new();
+
 	private QueueDispatcher<TEntity, TCache> Dispatcher { get; }
 
 	private ILogger? Logger { get; set; }
@@ -154,7 +157,7 @@ public abstract class QueueHost<TEntity, TCache>
 	/// <returns>A task representing the asynchronous operation.</returns>
 	/// <remarks>
 	/// Derived hosts can override this method to settle the work the message stood for, for example to mark it as failed.
-	/// The handler runs in a scope of its own. When it throws, the exception is logged and the message is kept and offered again in the next cycle.
+	/// The handler runs in a scope of its own. When it throws, the exception is logged and the message is kept and offered again in the next cycle, up to a few attempts.
 	/// </remarks>
 	protected virtual async Task OnDiscarded(IServiceProvider services, TEntity message)
 	{
@@ -291,7 +294,7 @@ public abstract class QueueHost<TEntity, TCache>
 					Logger?.LogWarning("Queue message {Id} discarded (action {Action}, expire {Expire}, dequeue {Count}/{Max}).", i.Id, i.Action?.Name, i.Expire, i.DequeueCount, i.MaxDequeueCount);
 
 					/*
-					 * The owner could not settle the work. Keep the message, it is offered again in the next cycle.
+					 * The owner could not settle the work (yet). Keep the message, it is offered again in the next cycle.
 					 */
 					if (!await Discard(discarded))
 						continue;
@@ -377,6 +380,8 @@ public abstract class QueueHost<TEntity, TCache>
 			await OnDiscarded(scope.ServiceProvider, message);
 			await scope.Commit();
 
+			_discardFailures.TryRemove(message.Id, out _);
+
 			return true;
 		}
 		catch (Exception ex)
@@ -385,7 +390,17 @@ public abstract class QueueHost<TEntity, TCache>
 
 			Logger?.LogError(ex, "Queue message {Id} discard handler failed.", message.Id);
 
-			return false;
+			/*
+			 * A handler that keeps failing must not hold the message, and the cycle, forever.
+			 */
+			if (_discardFailures.AddOrUpdate(message.Id, 1, (_, count) => count + 1) < MaxDiscardAttempts)
+				return false;
+
+			_discardFailures.TryRemove(message.Id, out _);
+
+			Logger?.LogError("Queue message {Id} is deleted, its discard handler failed {Count} times.", message.Id, MaxDiscardAttempts);
+
+			return true;
 		}
 	}
 
