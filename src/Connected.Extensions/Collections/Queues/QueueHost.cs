@@ -219,6 +219,14 @@ public abstract class QueueHost<TEntity, TCache>
 				await cache.Refresh(entity.Id);
 
 				var cached = (await cache.Select(entity.Id)).Required();
+
+				/*
+				 * The row moved on since it was cached: a retry was postponed or the message is still pinged by its
+				 * job, and the job's scope may have rolled back its own cache entries. The cache was refreshed from
+				 * storage above; leave the message alone until it is visible again.
+				 */
+				if (cached.NextVisible > DateTimeOffset.UtcNow)
+					return default;
 				var cloned = cached.Clone();
 
 				cloned.GetType().GetProperty(nameof(IQueueMessage.NextVisible))?.SetValue(cloned, DateTimeOffset.UtcNow.Add(TimeSpan.FromSeconds(cloned.PopInterval)));

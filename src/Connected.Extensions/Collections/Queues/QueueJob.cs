@@ -54,9 +54,10 @@ internal sealed class QueueJob<TEntity, TCache>(IStorageProvider storage, TCache
 
 	/// <summary>
 	/// The postponed message expires this many pop intervals after it becomes visible again, enough to wait for a free
-	/// worker and to take a whole attempt.
+	/// worker and to take a whole attempt. At least 60 seconds.
 	/// </summary>
 	private const int PostponedExpireSlack = 5;
+	private const int MinPostponedExpireSlack = 60;
 	private static readonly TimeSpan MinPostpone = TimeSpan.FromSeconds(1);
 	private static readonly TimeSpan MaxPostpone = TimeSpan.FromDays(30);
 
@@ -436,7 +437,7 @@ internal sealed class QueueJob<TEntity, TCache>(IStorageProvider storage, TCache
 		/*
 		 * Postponing may move the message past its expiration; keep it alive until it is visible again.
 		 */
-		var expire = Max(existing.Expire, visible.AddSeconds(existing.PopInterval * PostponedExpireSlack));
+		var expire = Max(existing.Expire, visible.AddSeconds(Math.Max(existing.PopInterval * PostponedExpireSlack, MinPostponedExpireSlack)));
 
 		/*
 		 * Extend the NextVisible timestamp by the requested duration from now.
