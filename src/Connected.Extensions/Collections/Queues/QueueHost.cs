@@ -199,49 +199,60 @@ public abstract class QueueHost<TEntity, TCache>
 			/*
 			 * Queues use isolated storages which means they are not part of the shared transaction context.
 			 */
-			entity = await storage.Open<TEntity>().Update(typed, async (f) =>
+			try
 			{
-				var cloned = f.Clone();
+				entity = await storage.Open<TEntity>().Update(typed, async (f) =>
+				{
+					var cloned = f.Clone();
 
-				cloned.GetType().GetProperty(nameof(IQueueMessage.NextVisible))?.SetValue(cloned, DateTimeOffset.UtcNow.Add(TimeSpan.FromSeconds(entity.PopInterval)));
-				cloned.GetType().GetProperty(nameof(IQueueMessage.State))?.SetValue(cloned, State.Update);
+					cloned.GetType().GetProperty(nameof(IQueueMessage.NextVisible))?.SetValue(cloned, DateTimeOffset.UtcNow.Add(TimeSpan.FromSeconds(entity.PopInterval)));
+					cloned.GetType().GetProperty(nameof(IQueueMessage.State))?.SetValue(cloned, State.Update);
 
-				await Task.CompletedTask;
-				/*
-				 * Do the manual merge
-				 */
-				return cloned;
-			}, async () =>
-			{
-				/*
-				 * Concurrency failed. refresh the cache to read it from a database.
-				 */
-				await cache.Refresh(entity.Id);
+					await Task.CompletedTask;
+					/*
+					 * Do the manual merge
+					 */
+					return cloned;
+				}, async () =>
+				{
+					/*
+					 * Concurrency failed. refresh the cache to read it from a database.
+					 */
+					await cache.Refresh(entity.Id);
 
-				var cached = (await cache.Select(entity.Id)).Required();
+					var cached = (await cache.Select(entity.Id)).Required();
 
-				/*
-				 * The row moved on since it was cached: a retry was postponed or the message is still pinged by its
-				 * job, and the job's scope may have rolled back its own cache entries. The cache was refreshed from
-				 * storage above; leave the message alone until it is visible again.
-				 */
-				if (cached.NextVisible > DateTimeOffset.UtcNow)
+					/*
+					 * The row moved on since it was cached: a retry was postponed or the message is still pinged by its
+					 * job, and the job's scope may have rolled back its own cache entries. The cache was refreshed from
+					 * storage above; leave the message alone until it is visible again.
+					 */
+					if (cached.NextVisible > DateTimeOffset.UtcNow)
+						throw new MessageNotVisibleException();
+
+					var cloned = cached.Clone();
+
+					cloned.GetType().GetProperty(nameof(IQueueMessage.NextVisible))?.SetValue(cloned, DateTimeOffset.UtcNow.Add(TimeSpan.FromSeconds(cloned.PopInterval)));
+					cloned.GetType().GetProperty(nameof(IQueueMessage.DequeueTimestamp))?.SetValue(cloned, DateTimeOffset.UtcNow);
+					cloned.GetType().GetProperty(nameof(IQueueMessage.DequeueCount))?.SetValue(cloned, cached.DequeueCount + 1);
+					cloned.GetType().GetProperty(nameof(IQueueMessage.PopReceipt))?.SetValue(cloned, Guid.NewGuid());
+					cloned.GetType().GetProperty(nameof(IQueueMessage.State))?.SetValue(cloned, State.Update);
+
+					await Task.CompletedTask;
+
+					if (cloned is TEntity ce)
+						return ce;
+
 					return default;
-				var cloned = cached.Clone();
-
-				cloned.GetType().GetProperty(nameof(IQueueMessage.NextVisible))?.SetValue(cloned, DateTimeOffset.UtcNow.Add(TimeSpan.FromSeconds(cloned.PopInterval)));
-				cloned.GetType().GetProperty(nameof(IQueueMessage.DequeueTimestamp))?.SetValue(cloned, DateTimeOffset.UtcNow);
-				cloned.GetType().GetProperty(nameof(IQueueMessage.DequeueCount))?.SetValue(cloned, cached.DequeueCount + 1);
-				cloned.GetType().GetProperty(nameof(IQueueMessage.PopReceipt))?.SetValue(cloned, Guid.NewGuid());
-				cloned.GetType().GetProperty(nameof(IQueueMessage.State))?.SetValue(cloned, State.Update);
-
-				await Task.CompletedTask;
-
-				if (cloned is TEntity ce)
-					return ce;
-
-				return default;
-			}, new CallerContext());
+				}, new CallerContext());
+			}
+			catch (MessageNotVisibleException)
+			{
+				/*
+				 * Not eligible any more; the cache has been refreshed and is committed with the cycle.
+				 */
+				continue;
+			}
 
 			if (entity is null)
 				continue;
@@ -446,5 +457,12 @@ public abstract class QueueHost<TEntity, TCache>
 
 		if (modified is not null)
 			await cache.Update(modified);
+	}
+
+	/// <summary>
+	/// Signals that a message whose cached state was stale is not visible in storage yet.
+	/// </summary>
+	private sealed class MessageNotVisibleException : Exception
+	{
 	}
 }
