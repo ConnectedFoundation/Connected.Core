@@ -233,6 +233,10 @@ internal sealed class QueueJob<TEntity, TCache>(IStorageProvider storage, TCache
 			 * The action can now call Ping to extend the visibility window.
 			 */
 			pingCallbackProperty?.SetValue(service, new Func<Task>(Ping));
+
+			var postponeCallbackProperty = service.GetType().GetProperty(nameof(QueueAction<IDto>.PostponeCallback), BindingFlags.Instance | BindingFlags.NonPublic);
+
+			postponeCallbackProperty?.SetValue(service, new Func<TimeSpan, Task>(Postpone));
 		}
 
 		return service;
@@ -373,6 +377,21 @@ internal sealed class QueueJob<TEntity, TCache>(IStorageProvider storage, TCache
 	/// </remarks>
 	public async Task Ping()
 	{
+		await Reschedule(null);
+	}
+
+	/// <summary>
+	/// Moves the message's next visibility to the specified delay from now and makes sure it does not expire before that.
+	/// </summary>
+	/// <param name="delay">The time span from now when the message should become visible again.</param>
+	/// <returns>A task representing the asynchronous operation.</returns>
+	public async Task Postpone(TimeSpan delay)
+	{
+		await Reschedule(delay);
+	}
+
+	private async Task Reschedule(TimeSpan? delay)
+	{
 		/*
 		 * Retrieve the current message state from cache using the pop receipt.
 		 */
@@ -383,10 +402,18 @@ internal sealed class QueueJob<TEntity, TCache>(IStorageProvider storage, TCache
 
 		var modified = existing.Clone();
 
+		var visible = DateTimeOffset.UtcNow.Add(delay ?? TimeSpan.FromSeconds(existing.PopInterval));
+		/*
+		 * Postponing may move the message past its expiration; keep it alive until it is visible again.
+		 */
+		var expire = Max(existing.Expire, visible.AddSeconds(existing.PopInterval));
+
 		/*
 		 * Extend the NextVisible timestamp by the requested duration from now.
 		 */
-		modified.GetType().GetProperty(nameof(IQueueMessage.NextVisible))?.SetValue(modified, DateTimeOffset.UtcNow.Add(TimeSpan.FromSeconds(modified.PopInterval)));
+		modified.GetType().GetProperty(nameof(IQueueMessage.NextVisible))?.SetValue(modified, visible);
+		if (delay is not null)
+			modified.GetType().GetProperty(nameof(IQueueMessage.Expire))?.SetValue(modified, expire);
 		modified.GetType().GetProperty(nameof(IQueueMessage.State))?.SetValue(modified, State.Update);
 
 		/*
@@ -397,7 +424,9 @@ internal sealed class QueueJob<TEntity, TCache>(IStorageProvider storage, TCache
 		{
 			var cloned = entity.Clone();
 
-			cloned.GetType().GetProperty(nameof(IQueueMessage.NextVisible))?.SetValue(cloned, DateTimeOffset.UtcNow.Add(TimeSpan.FromSeconds(modified.PopInterval)));
+			cloned.GetType().GetProperty(nameof(IQueueMessage.NextVisible))?.SetValue(cloned, visible);
+			if (delay is not null)
+				cloned.GetType().GetProperty(nameof(IQueueMessage.Expire))?.SetValue(cloned, expire);
 			cloned.GetType().GetProperty(nameof(IQueueMessage.State))?.SetValue(cloned, State.Update);
 
 			await Task.CompletedTask;
@@ -435,4 +464,6 @@ internal sealed class QueueJob<TEntity, TCache>(IStorageProvider storage, TCache
 
 		return default;
 	}
+
+	private static DateTimeOffset Max(DateTimeOffset a, DateTimeOffset b) => a >= b ? a : b;
 }
