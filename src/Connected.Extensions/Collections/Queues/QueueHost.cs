@@ -42,6 +42,9 @@ public abstract class QueueHost<TEntity, TCache>
 		};
 	}
 
+	private const int MaxDiscardAttempts = 3;
+	private readonly ConcurrentDictionary<long, int> _discardFailures = new();
+
 	private QueueDispatcher<TEntity, TCache> Dispatcher { get; }
 
 	private ILogger? Logger { get; set; }
@@ -146,6 +149,22 @@ public abstract class QueueHost<TEntity, TCache>
 	}
 
 	/// <summary>
+	/// Called when the host discards a message that was never processed to completion: it expired or reached
+	/// its maximum number of dequeues while waiting.
+	/// </summary>
+	/// <param name="services">The service provider of the current polling cycle.</param>
+	/// <param name="message">The message that is about to be deleted.</param>
+	/// <returns>A task representing the asynchronous operation.</returns>
+	/// <remarks>
+	/// Derived hosts can override this method to settle the work the message stood for, for example to mark it as failed.
+	/// The handler runs in a scope of its own. When it throws, the exception is logged and the message is kept and offered again in the next cycle, up to a few attempts.
+	/// </remarks>
+	protected virtual async Task OnDiscarded(IServiceProvider services, TEntity message)
+	{
+		await Task.CompletedTask;
+	}
+
+	/// <summary>
 	/// Retrieves and reserves queue messages for processing.
 	/// </summary>
 	/// <param name="cache">The queue cache used for candidate discovery and synchronization.</param>
@@ -180,41 +199,66 @@ public abstract class QueueHost<TEntity, TCache>
 			/*
 			 * Queues use isolated storages which means they are not part of the shared transaction context.
 			 */
-			entity = await storage.Open<TEntity>().Update(typed, async (f) =>
+			try
 			{
-				var cloned = f.Clone();
+				entity = await storage.Open<TEntity>().Update(typed, async (f) =>
+				{
+					var cloned = f.Clone();
 
-				cloned.GetType().GetProperty(nameof(IQueueMessage.NextVisible))?.SetValue(cloned, DateTimeOffset.UtcNow.Add(TimeSpan.FromSeconds(entity.PopInterval)));
-				cloned.GetType().GetProperty(nameof(IQueueMessage.State))?.SetValue(cloned, State.Update);
+					cloned.GetType().GetProperty(nameof(IQueueMessage.NextVisible))?.SetValue(cloned, DateTimeOffset.UtcNow.Add(TimeSpan.FromSeconds(entity.PopInterval)));
+					cloned.GetType().GetProperty(nameof(IQueueMessage.State))?.SetValue(cloned, State.Update);
 
-				await Task.CompletedTask;
-				/*
-				 * Do the manual merge
-				 */
-				return cloned;
-			}, async () =>
+					await Task.CompletedTask;
+					/*
+					 * Do the manual merge
+					 */
+					return cloned;
+				}, async () =>
+				{
+					/*
+					 * Concurrency failed. refresh the cache to read it from a database.
+					 */
+					await cache.Refresh(entity.Id);
+
+					var cached = await cache.Select(entity.Id);
+
+					/*
+					 * The row is gone (deleted elsewhere). The refresh dropped it from the cache; there is nothing to dequeue.
+					 */
+					if (cached is null)
+						throw new MessageNotVisibleException();
+
+					/*
+					 * The row moved on since it was cached: a retry was postponed or the message is still pinged by its
+					 * job, and the job's scope may have rolled back its own cache entries. The cache was refreshed from
+					 * storage above; leave the message alone until it is visible again.
+					 */
+					if (cached.NextVisible > DateTimeOffset.UtcNow)
+						throw new MessageNotVisibleException();
+
+					var cloned = cached.Clone();
+
+					cloned.GetType().GetProperty(nameof(IQueueMessage.NextVisible))?.SetValue(cloned, DateTimeOffset.UtcNow.Add(TimeSpan.FromSeconds(cloned.PopInterval)));
+					cloned.GetType().GetProperty(nameof(IQueueMessage.DequeueTimestamp))?.SetValue(cloned, DateTimeOffset.UtcNow);
+					cloned.GetType().GetProperty(nameof(IQueueMessage.DequeueCount))?.SetValue(cloned, cached.DequeueCount + 1);
+					cloned.GetType().GetProperty(nameof(IQueueMessage.PopReceipt))?.SetValue(cloned, Guid.NewGuid());
+					cloned.GetType().GetProperty(nameof(IQueueMessage.State))?.SetValue(cloned, State.Update);
+
+					await Task.CompletedTask;
+
+					if (cloned is TEntity ce)
+						return ce;
+
+					return default;
+				}, new CallerContext());
+			}
+			catch (MessageNotVisibleException)
 			{
 				/*
-				 * Concurrency failed. refresh the cache to read it from a database.
+				 * Not eligible any more; the cache has been refreshed and is committed with the cycle.
 				 */
-				await cache.Refresh(entity.Id);
-
-				var cached = (await cache.Select(entity.Id)).Required();
-				var cloned = cached.Clone();
-
-				cloned.GetType().GetProperty(nameof(IQueueMessage.NextVisible))?.SetValue(cloned, DateTimeOffset.UtcNow.Add(TimeSpan.FromSeconds(cloned.PopInterval)));
-				cloned.GetType().GetProperty(nameof(IQueueMessage.DequeueTimestamp))?.SetValue(cloned, DateTimeOffset.UtcNow);
-				cloned.GetType().GetProperty(nameof(IQueueMessage.DequeueCount))?.SetValue(cloned, cached.DequeueCount + 1);
-				cloned.GetType().GetProperty(nameof(IQueueMessage.PopReceipt))?.SetValue(cloned, Guid.NewGuid());
-				cloned.GetType().GetProperty(nameof(IQueueMessage.State))?.SetValue(cloned, State.Update);
-
-				await Task.CompletedTask;
-
-				if (cloned is TEntity ce)
-					return ce;
-
-				return default;
-			}, new CallerContext());
+				continue;
+			}
 
 			if (entity is null)
 				continue;
@@ -250,13 +294,30 @@ public abstract class QueueHost<TEntity, TCache>
 		var targets = new List<TEntity>();
 		int? priority = null;
 
-		foreach (var i in items)
+		foreach (var cached in items)
 		{
+			var i = cached;
+
+			/*
+			 * The cached row can be stale: a job's pings and a postpone are cached in its own scope, which is dropped
+			 * when the job fails. Before anything is discarded the row is read again, so a message that is still being
+			 * processed, or was postponed, is not deleted by its old state.
+			 */
+			if (Abandoned(i) && i.Action is not null)
+			{
+				await cache.Refresh(i.Id);
+
+				if (await cache.Select(i.Id) is not IQueueMessage fresh)
+					continue;
+
+				i = fresh;
+			}
+
 			/*
 			 * We don't have a cleanup task so this is a good place to check if the message
 			 * is invalid.
 			 */
-			if (i.Action is null || i.Expire <= DateTimeOffset.UtcNow || i.DequeueCount >= i.MaxDequeueCount)
+			if (Abandoned(i))
 			{
 				var instance = typeof(TEntity).CreateInstance();
 
@@ -265,6 +326,17 @@ public abstract class QueueHost<TEntity, TCache>
 
 				instance.GetType().GetProperty(nameof(IQueueMessage.Id))?.SetValue(instance, i.Id);
 				instance.GetType().GetProperty(nameof(IQueueMessage.State))?.SetValue(instance, State.Delete);
+
+				if (i is TEntity discarded)
+				{
+					Logger?.LogWarning("Queue message {Id} discarded (action {Action}, expire {Expire}, dequeue {Count}/{Max}).", i.Id, i.Action?.Name, i.Expire, i.DequeueCount, i.MaxDequeueCount);
+
+					/*
+					 * The owner could not settle the work (yet). Keep the message, it is offered again in the next cycle.
+					 */
+					if (!await Discard(discarded))
+						continue;
+				}
 
 				/*
 				 * It's invalid. Delete it.
@@ -329,6 +401,62 @@ public abstract class QueueHost<TEntity, TCache>
 	}
 
 	/// <summary>
+	/// Determines whether a message was left behind: it has no action, or it expired or ran out of dequeues and is not
+	/// being processed right now.
+	/// </summary>
+	/// <remarks>
+	/// A message that is still invisible is being processed. Its action settles it (a postponed retry, the last
+	/// attempt), so it is only discarded once it is visible again and nobody took it.
+	/// </remarks>
+	private static bool Abandoned(IQueueMessage message)
+	{
+		return message.Action is null
+			|| ((message.Expire <= DateTimeOffset.UtcNow || message.DequeueCount >= message.MaxDequeueCount) && message.NextVisible <= DateTimeOffset.UtcNow);
+	}
+
+	/// <summary>
+	/// Lets <see cref="OnDiscarded"/> settle the work of a message that is about to be deleted.
+	/// </summary>
+	/// <param name="message">The message that is about to be deleted.</param>
+	/// <returns><see langword="true"/> when the message can be deleted; <see langword="false"/> when the handler failed.</returns>
+	/// <remarks>
+	/// The handler runs in a scope of its own and is committed on its own, so its failure neither poisons nor is undone
+	/// by the transaction of the polling cycle.
+	/// </remarks>
+	private async Task<bool> Discard(TEntity message)
+	{
+		await using var scope = await Scope.Create().WithSystemIdentity();
+
+		try
+		{
+			await OnDiscarded(scope.ServiceProvider, message);
+			await scope.Commit();
+
+			_discardFailures.TryRemove(message.Id, out _);
+
+			return true;
+		}
+		catch (Exception ex)
+		{
+			await scope.Rollback();
+
+			Logger?.LogError(ex, "Queue message {Id} discard handler failed.", message.Id);
+
+			/*
+			 * A handler that keeps failing must not hold the message, and the cycle, forever.
+			 */
+			if (_discardFailures.AddOrUpdate(message.Id, 1, (_, count) => count + 1) < MaxDiscardAttempts)
+				return false;
+
+			_discardFailures.TryRemove(message.Id, out _);
+
+			Logger?.LogError("Queue message {Id} is deleted, its discard handler failed {Count} times.", message.Id, MaxDiscardAttempts);
+
+			return true;
+		}
+	}
+
+	/// <summary>
 	/// Returns a rejected message to immediate visibility by resetting its next visible timestamp.
 	/// </summary>
 	/// <param name="cache">The queue cache used to read and synchronize message state.</param>
@@ -362,5 +490,12 @@ public abstract class QueueHost<TEntity, TCache>
 
 		if (modified is not null)
 			await cache.Update(modified);
+	}
+
+	/// <summary>
+	/// Signals that a message whose cached state was stale is not visible in storage yet.
+	/// </summary>
+	private sealed class MessageNotVisibleException : Exception
+	{
 	}
 }

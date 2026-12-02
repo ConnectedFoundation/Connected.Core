@@ -43,6 +43,25 @@ internal sealed class QueueJob<TEntity, TCache>(IStorageProvider storage, TCache
 	private TaskTimeout? Timeout { get; set; }
 
 	/// <summary>
+	/// Serializes the writes of the message's visibility, so a ping that started before a postpone cannot land after it.
+	/// </summary>
+	private readonly SemaphoreSlim _gate = new(1, 1);
+
+	/// <summary>
+	/// Gets or sets a value indicating whether the action scheduled a retry. Later pings must not move it back.
+	/// </summary>
+	private bool _postponed;
+
+	/// <summary>
+	/// The postponed message expires this many pop intervals after it becomes visible again, enough to wait for a free
+	/// worker and to take a whole attempt. At least 60 seconds.
+	/// </summary>
+	private const int PostponedExpireSlack = 5;
+	private const int MinPostponedExpireSlack = 60;
+	private static readonly TimeSpan MinPostpone = TimeSpan.FromSeconds(1);
+	private static readonly TimeSpan MaxPostpone = TimeSpan.FromDays(30);
+
+	/// <summary>
 	/// Implements the dispatcher job processing lifecycle including visibility extension, action invocation, and completion.
 	/// </summary>
 	/// <returns>A task representing the asynchronous processing operation.</returns>
@@ -233,6 +252,10 @@ internal sealed class QueueJob<TEntity, TCache>(IStorageProvider storage, TCache
 			 * The action can now call Ping to extend the visibility window.
 			 */
 			pingCallbackProperty?.SetValue(service, new Func<Task>(Ping));
+
+			var postponeCallbackProperty = service.GetType().GetProperty(nameof(QueueAction<IDto>.PostponeCallback), BindingFlags.Instance | BindingFlags.NonPublic);
+
+			postponeCallbackProperty?.SetValue(service, new Func<TimeSpan, Task>(Postpone));
 		}
 
 		return service;
@@ -315,6 +338,11 @@ internal sealed class QueueJob<TEntity, TCache>(IStorageProvider storage, TCache
 	/// </remarks>
 	private async Task Update()
 	{
+		await Serialized(UpdateCore);
+	}
+
+	private async Task UpdateCore()
+	{
 		/*
 		 * Retrieve the current message state from cache using the pop receipt.
 		 */
@@ -373,20 +401,50 @@ internal sealed class QueueJob<TEntity, TCache>(IStorageProvider storage, TCache
 	/// </remarks>
 	public async Task Ping()
 	{
+		await Serialized(() => Reschedule(null));
+	}
+
+	/// <summary>
+	/// Moves the message's next visibility to the specified delay from now and makes sure it does not expire before that.
+	/// </summary>
+	/// <param name="delay">The time span from now when the message should become visible again.</param>
+	/// <returns>A task representing the asynchronous operation.</returns>
+	public async Task Postpone(TimeSpan delay)
+	{
+		await Serialized(async () =>
+		{
+			/*
+			 * Pings are suppressed only when the retry was actually written; the message may be gone already.
+			 */
+			if (await Reschedule(delay < MinPostpone ? MinPostpone : delay > MaxPostpone ? MaxPostpone : delay))
+				_postponed = true;
+		}, true);
+	}
+
+	private async Task<bool> Reschedule(TimeSpan? delay)
+	{
 		/*
 		 * Retrieve the current message state from cache using the pop receipt.
 		 */
 		var existing = await Select();
 
 		if (existing == null)
-			return;
+			return false;
 
 		var modified = existing.Clone();
+
+		var visible = DateTimeOffset.UtcNow.Add(delay ?? TimeSpan.FromSeconds(existing.PopInterval));
+		/*
+		 * Postponing may move the message past its expiration; keep it alive until it is visible again.
+		 */
+		var expire = Max(existing.Expire, visible.AddSeconds(Math.Max(existing.PopInterval * PostponedExpireSlack, MinPostponedExpireSlack)));
 
 		/*
 		 * Extend the NextVisible timestamp by the requested duration from now.
 		 */
-		modified.GetType().GetProperty(nameof(IQueueMessage.NextVisible))?.SetValue(modified, DateTimeOffset.UtcNow.Add(TimeSpan.FromSeconds(modified.PopInterval)));
+		modified.GetType().GetProperty(nameof(IQueueMessage.NextVisible))?.SetValue(modified, visible);
+		if (delay is not null)
+			modified.GetType().GetProperty(nameof(IQueueMessage.Expire))?.SetValue(modified, expire);
 		modified.GetType().GetProperty(nameof(IQueueMessage.State))?.SetValue(modified, State.Update);
 
 		/*
@@ -397,7 +455,9 @@ internal sealed class QueueJob<TEntity, TCache>(IStorageProvider storage, TCache
 		{
 			var cloned = entity.Clone();
 
-			cloned.GetType().GetProperty(nameof(IQueueMessage.NextVisible))?.SetValue(cloned, DateTimeOffset.UtcNow.Add(TimeSpan.FromSeconds(modified.PopInterval)));
+			cloned.GetType().GetProperty(nameof(IQueueMessage.NextVisible))?.SetValue(cloned, visible);
+			if (delay is not null)
+				cloned.GetType().GetProperty(nameof(IQueueMessage.Expire))?.SetValue(cloned, expire);
 			cloned.GetType().GetProperty(nameof(IQueueMessage.State))?.SetValue(cloned, State.Update);
 
 			await Task.CompletedTask;
@@ -418,6 +478,8 @@ internal sealed class QueueJob<TEntity, TCache>(IStorageProvider storage, TCache
 		 */
 		if (modified is not null)
 			await cache.Refresh(modified.Id);
+
+		return modified is not null;
 	}
 
 	private async Task<TEntity?> Select()
@@ -435,4 +497,26 @@ internal sealed class QueueJob<TEntity, TCache>(IStorageProvider storage, TCache
 
 		return default;
 	}
+
+	private async Task Serialized(Func<Task> work, bool postponing = false)
+	{
+		await _gate.WaitAsync();
+
+		try
+		{
+			/*
+			 * A retry was scheduled; the ping of the failed attempt must not undo it.
+			 */
+			if (_postponed && !postponing)
+				return;
+
+			await work();
+		}
+		finally
+		{
+			_gate.Release();
+		}
+	}
+
+	private static DateTimeOffset Max(DateTimeOffset a, DateTimeOffset b) => a >= b ? a : b;
 }

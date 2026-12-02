@@ -68,6 +68,15 @@ public abstract class QueueAction<TDto>
 	internal Func<Task>? PingCallback { get; set; }
 
 	/// <summary>
+	/// Gets or sets the callback used to move the message's next visibility to a later time.
+	/// </summary>
+	/// <remarks>
+	/// This callback is set by the <see cref="QueueJob{TEntity, TCache}"/> before invoking the action.
+	/// This is an internal implementation detail not intended for direct use by derived classes.
+	/// </remarks>
+	internal Func<TimeSpan, Task>? PostponeCallback { get; set; }
+
+	/// <summary>
 	/// Implements the IQueueAction interface by extracting message context and invoking the derived processing logic.
 	/// </summary>
 	/// <param name="message">The queue message to process.</param>
@@ -127,6 +136,24 @@ public abstract class QueueAction<TDto>
 		 */
 		if (PingCallback is not null)
 			await PingCallback();
+	}
+
+	/// <summary>
+	/// Postpones the next processing attempt of the message by the specified delay.
+	/// </summary>
+	/// <param name="delay">The time span from now after which the message becomes visible again.</param>
+	/// <returns>A task representing the asynchronous operation.</returns>
+	/// <remarks>
+	/// Use it from an action that is about to fail and wants the retry to happen later than the default visibility window.
+	/// The message's expiration is moved forward when needed so the message does not expire before it becomes visible again.
+	/// The action must still fail (throw) after postponing: when it completes normally the message is deleted.
+	/// The delay is limited to between one second and 30 days.
+	/// If the callback is not set (which should not occur in normal operation), this method completes without error.
+	/// </remarks>
+	protected async Task Postpone(TimeSpan delay)
+	{
+		if (PostponeCallback is not null)
+			await PostponeCallback(delay);
 	}
 
 	private void Dispose(bool disposing)
