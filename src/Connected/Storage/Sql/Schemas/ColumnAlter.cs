@@ -38,22 +38,32 @@ internal class ColumnAlter(ISchemaColumn column, ExistingSchema existing, ISchem
 		 */
 		var dropDefault = !string.IsNullOrWhiteSpace(existingColumn.DefaultValue) && (defaultChanged || structural);
 
-		if (dropDefault)
-			await new DefaultDrop(Column).Execute(Context);
+		/*
+		 * The statements go to the server as one batch in one transaction that rolls back on any error: if the ALTER COLUMN
+		 * fails (statistics, an index or a schema-bound view on the column), the dropped default comes back instead
+		 * of being lost.
+		 */
+		var batch = new StringBuilder();
+
+		if (dropDefault && new DefaultDrop(Column).CommandTextFor(Context) is string drop)
+			batch.AppendLine(drop);
 
 		/*
-		 * Execute the ALTER COLUMN statement if the stored definition has changed: data type, nullability, length,
-		 * version tracking, precision, scale or fractional seconds. TableSynchronize sends only changes that keep
-		 * every stored value here (a column relaxed to NULL or widened); the others go to a recreate.
+		 * ALTER COLUMN if the stored definition has changed: data type, nullability, length, version tracking,
+		 * precision, scale or fractional seconds. TableSynchronize sends only changes that keep every stored value
+		 * here (a column relaxed to NULL or widened); the others go to a recreate.
 		 */
 		if (structural)
-			await Context.Execute(CommandText);
+			batch.AppendLine(CommandText);
 
 		/*
 		 * Add the default constraint if it was dropped or has changed, and the column declares one.
 		 */
 		if ((dropDefault || defaultChanged) && nd is not null)
-			await new DefaultAdd(Column, Context.Schema.Name).Execute(Context);
+			batch.AppendLine(new DefaultAdd(Column, Context.Schema.Name).CommandTextFor(Context));
+
+		if (batch.Length > 0)
+			await Context.Execute(TransactionFor(batch.ToString()));
 
 		/*
 		 * Handle primary key constraint changes by adding or removing as needed.
@@ -81,5 +91,32 @@ internal class ColumnAlter(ISchemaColumn column, ExistingSchema existing, ISchem
 
 			return text.ToString();
 		}
+	}
+
+	/// <summary>
+	/// Wraps statements in one transaction that rolls back as a whole when any of them fails.
+	/// </summary>
+	/// <param name="statements">The statements, one per line.</param>
+	/// <returns>The batch.</returns>
+	/// <remarks>
+	/// TRY/CATCH rather than XACT_ABORT, which would stay set for the rest of the session. Inside a transaction the
+	/// storage already holds, BEGIN and COMMIT only nest, and the rollback ends that transaction too, which the
+	/// rethrown error would end anyway.
+	/// </remarks>
+	internal static string TransactionFor(string statements)
+	{
+		var text = new StringBuilder();
+
+		text.AppendLine("BEGIN TRY");
+		text.AppendLine("BEGIN TRANSACTION;");
+		text.Append(statements);
+		text.AppendLine("COMMIT TRANSACTION;");
+		text.AppendLine("END TRY");
+		text.AppendLine("BEGIN CATCH");
+		text.AppendLine("IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION;");
+		text.AppendLine("THROW;");
+		text.AppendLine("END CATCH");
+
+		return text.ToString();
 	}
 }
