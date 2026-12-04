@@ -9,7 +9,7 @@ namespace Connected.Storage.Sql.Schemas;
 /// <remarks>
 /// This transaction handles column modifications by comparing the existing column definition
 /// with the desired column definition and executing the necessary DDL operations to align them.
-/// It manages complex scenarios including data type changes, nullability changes, default value
+/// It manages widening a column, relaxing it to NULL, default value
 /// modifications, and primary key constraint alterations. The operation follows a specific
 /// sequence: drop existing defaults, alter column structure, add new defaults, and manage
 /// primary key constraints to ensure referential integrity is maintained throughout the process.
@@ -26,35 +26,33 @@ internal class ColumnAlter(ISchemaColumn column, ExistingSchema existing, ISchem
 		if (ColumnComparer.Default.Equals(existingColumn, Column))
 			return;
 
-		/*
-		 * Drop existing default constraint if it exists and differs from the new default.
-		 */
-		if (!string.IsNullOrWhiteSpace(existingColumn.DefaultValue))
-		{
-			var existingDefault = SchemaExtensions.ParseDefaultValue(existingColumn.DefaultValue);
-			var def = SchemaExtensions.ParseDefaultValue(Column.DefaultValue);
-
-			if (!string.Equals(existingDefault, def, StringComparison.Ordinal))
-				await new DefaultDrop(Column).Execute(Context);
-		}
+		var ed = SchemaExtensions.ParseDefaultValue(existingColumn.DefaultValue);
+		var nd = SchemaExtensions.ParseDefaultValue(Column.DefaultValue);
+		var defaultChanged = !string.Equals(ed, nd, StringComparison.Ordinal);
+		var structural = TableSynchronize.HasStructuralChange(Column, existingColumn);
 
 		/*
-		 * Execute the ALTER COLUMN statement if structural properties have changed.
-		 * This includes data type, nullability, maximum length, or version tracking changes.
+		 * Drop the existing default constraint if it differs from the new default, or if the column's structure
+		 * changes: SQL Server refuses ALTER COLUMN on a column bound to a default except for some length, precision
+		 * and scale changes, so the default is taken off and put back around the ALTER.
 		 */
-		if (Column.DataType != existingColumn.DataType
-			|| Column.IsNullable != existingColumn.IsNullable
-			|| Column.MaxLength != existingColumn.MaxLength
-			|| Column.IsVersion != existingColumn.IsVersion)
+		var dropDefault = !string.IsNullOrWhiteSpace(existingColumn.DefaultValue) && (defaultChanged || structural);
+
+		if (dropDefault)
+			await new DefaultDrop(Column).Execute(Context);
+
+		/*
+		 * Execute the ALTER COLUMN statement if the stored definition has changed: data type, nullability, length,
+		 * version tracking, precision, scale or fractional seconds. TableSynchronize sends only changes that keep
+		 * every stored value here (a column relaxed to NULL or widened); the others go to a recreate.
+		 */
+		if (structural)
 			await Context.Execute(CommandText);
 
 		/*
-		 * Add new default constraint if the default value has changed and a new one is specified.
+		 * Add the default constraint if it was dropped or has changed, and the column declares one.
 		 */
-		var ed = SchemaExtensions.ParseDefaultValue(existingColumn.DefaultValue);
-		var nd = SchemaExtensions.ParseDefaultValue(Column.DefaultValue);
-
-		if (!string.Equals(ed, nd, StringComparison.Ordinal) && nd is not null)
+		if ((dropDefault || defaultChanged) && nd is not null)
 			await new DefaultAdd(Column, Context.Schema.Name).Execute(Context);
 
 		/*
