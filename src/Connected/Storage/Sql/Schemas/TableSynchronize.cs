@@ -215,7 +215,11 @@ internal class TableSynchronize(ILogger logger)
 		 */
 		if (column.Precision != existing.Precision || column.Scale != existing.Scale)
 		{
-			if (column.DataType is not (DbType.Decimal or DbType.VarNumeric))
+			/*
+			 * Only decimal: a VarNumeric column is written as numeric(n) with no scale (ResolveColumnLength), so an
+			 * ALTER COLUMN to its declared precision and scale would round or fail.
+			 */
+			if (column.DataType != DbType.Decimal)
 				return false;
 
 			if (column.Scale < existing.Scale || column.Precision - column.Scale < existing.Precision - existing.Scale)

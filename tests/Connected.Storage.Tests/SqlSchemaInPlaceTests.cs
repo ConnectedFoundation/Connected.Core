@@ -138,6 +138,85 @@ public sealed class SqlSchemaInPlaceTests
 	}
 
 	[TestMethod]
+	public void ANumericPrecisionChangeRecreatesTheTable()
+	{
+		/*
+		 * numeric is written as numeric(n) with no scale, so an ALTER COLUMN would round.
+		 */
+		var existing = Table(Id(), Numeric("Price", 10, 2));
+
+		Assert.IsNotNull(TableSynchronize.ResolveRecreateReason(Table(Id(), Numeric("Price", 14, 4)), existing));
+	}
+
+	[TestMethod]
+	[DataRow(7, true)]
+	[DataRow(3, false)]
+	public void MoreFractionalSecondsAreMadeInPlace(int precision, bool inPlace)
+	{
+		var existing = Table(Id(), Temporal("At", DbType.DateTime2, Annotations.Entities.DateKind.DateTime2, 5));
+		var wanted = Table(Id(), Temporal("At", DbType.DateTime2, Annotations.Entities.DateKind.DateTime2, precision));
+
+		Assert.AreEqual(inPlace, TableSynchronize.ResolveRecreateReason(wanted, existing) is null);
+	}
+
+	[TestMethod]
+	public void AChangedDateKindRecreatesTheTable()
+	{
+		var existing = Table(Id(), Temporal("At", DbType.DateTime, Annotations.Entities.DateKind.DateTime, 0));
+		var wanted = Table(Id(), Temporal("At", DbType.DateTime, Annotations.Entities.DateKind.SmallDateTime, 0));
+
+		Assert.IsNotNull(TableSynchronize.ResolveRecreateReason(wanted, existing));
+	}
+
+	[TestMethod]
+	public void BinaryIsNotWidenedInPlaceButVarbinaryIs()
+	{
+		Assert.IsNotNull(TableSynchronize.ResolveRecreateReason(Table(Id(), Bytes("Hash", 64, Annotations.Entities.BinaryKind.Binary)),
+			Table(Id(), Bytes("Hash", 32, Annotations.Entities.BinaryKind.Binary))));
+		Assert.IsNotNull(TableSynchronize.ResolveRecreateReason(Table(Id(), Bytes("Hash", 32, Annotations.Entities.BinaryKind.VarBinary)),
+			Table(Id(), Bytes("Hash", 32, Annotations.Entities.BinaryKind.Binary))));
+		Assert.IsNull(TableSynchronize.ResolveRecreateReason(Table(Id(), Bytes("Hash", 64, Annotations.Entities.BinaryKind.VarBinary)),
+			Table(Id(), Bytes("Hash", 32, Annotations.Entities.BinaryKind.VarBinary))));
+	}
+
+	[TestMethod]
+	public void AnAnsiStringBecomingUnicodeRecreatesTheTable()
+	{
+		var ansi = Text("Code", 50);
+
+		ansi.DataType = DbType.AnsiString;
+
+		Assert.IsNotNull(TableSynchronize.ResolveRecreateReason(Table(Id(), Text("Code", 50)), Table(Id(), ansi)));
+	}
+
+	[TestMethod]
+	public void AMaxStringShortenedRecreatesTheTable()
+	{
+		Assert.IsNotNull(TableSynchronize.ResolveRecreateReason(Table(Id(), Text("Code", 4000)), Table(Id(), Text("Code", -1))));
+	}
+
+	[TestMethod]
+	public void ANullableColumnWithADefaultIsAddedWithValues()
+	{
+		var column = Column("Priority", DbType.Int32, nullable: true);
+
+		column.DefaultValue = "5";
+
+		StringAssert.Contains(ColumnAdd.CommandTextFor("dbo", "item", column, "DF_dbo_item"), "DEFAULT N'5' WITH VALUES");
+	}
+
+	[TestMethod]
+	public void TheDefaultAndTheAlterRunInOneTransaction()
+	{
+		var text = ColumnAlter.TransactionFor("ALTER TABLE [dbo].[item] DROP CONSTRAINT DF_dbo_item;\n");
+
+		StringAssert.StartsWith(text, "BEGIN TRY");
+		StringAssert.Contains(text, "BEGIN TRANSACTION;");
+		StringAssert.Contains(text, "ROLLBACK TRANSACTION;");
+		StringAssert.Contains(text, "THROW;");
+	}
+
+	[TestMethod]
 	public void ANullableColumnIsAddedWithAnAlterTableAdd()
 	{
 		var text = ColumnAdd.CommandTextFor("dbo", "item", Column("Score", DbType.Double, nullable: true), null);
@@ -206,6 +285,35 @@ public sealed class SqlSchemaInPlaceTests
 
 		result.Precision = precision;
 		result.Scale = scale;
+
+		return result;
+	}
+
+	private static SchemaColumn Numeric(string name, int precision, int scale)
+	{
+		var result = Decimal(name, precision, scale);
+
+		result.DataType = DbType.VarNumeric;
+
+		return result;
+	}
+
+	private static SchemaColumn Temporal(string name, DbType type, Annotations.Entities.DateKind kind, int precision)
+	{
+		var result = Column(name, type, nullable: false);
+
+		result.DateKind = kind;
+		result.DatePrecision = precision;
+
+		return result;
+	}
+
+	private static SchemaColumn Bytes(string name, int length, Annotations.Entities.BinaryKind kind)
+	{
+		var result = Column(name, DbType.Binary, nullable: true);
+
+		result.MaxLength = length;
+		result.BinaryKind = kind;
 
 		return result;
 	}

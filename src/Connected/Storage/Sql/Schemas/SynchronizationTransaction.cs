@@ -40,6 +40,16 @@ internal abstract class SynchronizationTransaction
 	}
 
 	/// <summary>
+	/// Sets the execution context without executing, so a transaction can build its command text for another
+	/// transaction to run as part of a batch.
+	/// </summary>
+	/// <param name="context">The execution context containing connection and schema information.</param>
+	protected void Bind(SchemaExecutionContext context)
+	{
+		Context = context;
+	}
+
+	/// <summary>
 	/// Performs the actual schema synchronization operation.
 	/// </summary>
 	/// <returns>A task representing the asynchronous operation.</returns>

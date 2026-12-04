@@ -164,6 +164,96 @@ public sealed class SqlSchemaInPlaceServerTests
 	}
 
 	[TestMethod]
+	public async Task ANullableColumnWithADefaultGivesTheExistingRowsTheDefault()
+	{
+		var connectionString = TestConfiguration.From(Variable);
+		var name = $"sync_{Guid.NewGuid():N}";
+
+		try
+		{
+			await Synchronize(connectionString, Table(name, Id(), Text("Code", 50, nullable: true)));
+			await Execute(connectionString, $"INSERT INTO [dbo].[{name}] ([Code]) VALUES ('a'), ('b')");
+
+			var objectId = await ObjectId(connectionString, name);
+			var priority = Column("Priority", DbType.Int32, nullable: true);
+
+			priority.DefaultValue = "5";
+
+			await Synchronize(connectionString, Table(name, Id(), Text("Code", 50, nullable: true), priority));
+
+			Assert.AreEqual(objectId, await ObjectId(connectionString, name));
+			Assert.AreEqual(2, await Scalar(connectionString, $"SELECT COUNT(*) FROM [dbo].[{name}] WHERE [Priority] = 5"));
+		}
+		finally
+		{
+			await Execute(connectionString, $"DROP TABLE IF EXISTS [dbo].[{name}]");
+		}
+	}
+
+	[TestMethod]
+	public async Task ANotNullColumnWithoutADefaultIsRefusedOnATableWithRowsAndTheRowsStay()
+	{
+		var connectionString = TestConfiguration.From(Variable);
+		var name = $"sync_{Guid.NewGuid():N}";
+
+		try
+		{
+			await Synchronize(connectionString, Table(name, Id(), Indexed(Text("Code", 50, nullable: true))));
+			await Execute(connectionString, $"INSERT INTO [dbo].[{name}] ([Code]) VALUES ('a'), ('b')");
+
+			var objectId = await ObjectId(connectionString, name);
+			var indexes = await Scalar(connectionString, $"SELECT COUNT(*) FROM sys.indexes WHERE object_id = {objectId} AND index_id > 0");
+
+			await Assert.ThrowsExceptionAsync<SqlException>(() =>
+				Synchronize(connectionString, Table(name, Id(), Indexed(Text("Code", 50, nullable: true)), Column("Count", DbType.Int32, nullable: false))));
+
+			Assert.AreEqual(objectId, await ObjectId(connectionString, name));
+			Assert.AreEqual(2, await Scalar(connectionString, $"SELECT COUNT(*) FROM [dbo].[{name}]"));
+			Assert.AreEqual(indexes, await Scalar(connectionString, $"SELECT COUNT(*) FROM sys.indexes WHERE object_id = {objectId} AND index_id > 0"));
+		}
+		finally
+		{
+			await Execute(connectionString, $"DROP TABLE IF EXISTS [dbo].[{name}]");
+		}
+	}
+
+	[TestMethod]
+	public async Task AFailedAlterColumnKeepsTheColumnsDefault()
+	{
+		var connectionString = TestConfiguration.From(Variable);
+		var name = $"sync_{Guid.NewGuid():N}";
+		var view = $"v_{name}";
+
+		try
+		{
+			var code = Text("Code", 50, nullable: true);
+
+			code.DefaultValue = "x";
+
+			await Synchronize(connectionString, Table(name, Id(), code));
+
+			/*
+			 * A schema-bound view on the column makes SQL Server refuse the ALTER COLUMN after the default was dropped.
+			 */
+			await Execute(connectionString, $"CREATE VIEW [dbo].[{view}] WITH SCHEMABINDING AS SELECT [Code] FROM [dbo].[{name}]");
+
+			var wider = Text("Code", 100, nullable: true);
+
+			wider.DefaultValue = "x";
+
+			await Assert.ThrowsExceptionAsync<SqlException>(() => Synchronize(connectionString, Table(name, Id(), wider)));
+
+			Assert.AreEqual(1, await Scalar(connectionString,
+				$"SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_NAME = '{name}' AND COLUMN_NAME = 'Code' AND CHARACTER_MAXIMUM_LENGTH = 50 AND COLUMN_DEFAULT IS NOT NULL"));
+		}
+		finally
+		{
+			await Execute(connectionString, $"DROP VIEW IF EXISTS [dbo].[{view}]");
+			await Execute(connectionString, $"DROP TABLE IF EXISTS [dbo].[{name}]");
+		}
+	}
+
+	[TestMethod]
 	public async Task ANarrowedColumnRecreatesTheTableAndSaysWhy()
 	{
 		var connectionString = TestConfiguration.From(Variable);
