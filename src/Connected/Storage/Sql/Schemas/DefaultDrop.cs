@@ -33,12 +33,6 @@ internal class DefaultDrop(ISchemaColumn column)
 	}
 
 	/// <summary>
-	/// Gets the DDL command text for dropping the default constraint.
-	/// </summary>
-	/// <value>
-	/// The ALTER TABLE DROP CONSTRAINT statement with the constraint name.
-	/// </value>
-	/// <summary>
 	/// Builds the statement that drops the column's default constraint, without executing it.
 	/// </summary>
 	/// <param name="context">The execution context holding the existing schema.</param>
@@ -50,6 +44,12 @@ internal class DefaultDrop(ISchemaColumn column)
 		return string.IsNullOrWhiteSpace(DefaultName) ? null : CommandText;
 	}
 
+	/// <summary>
+	/// Gets the DDL command text for dropping the default constraint.
+	/// </summary>
+	/// <value>
+	/// The ALTER TABLE DROP CONSTRAINT statement with the constraint name.
+	/// </value>
 	private string CommandText
 	{
 		get

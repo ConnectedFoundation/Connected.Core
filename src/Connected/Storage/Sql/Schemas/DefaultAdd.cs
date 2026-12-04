@@ -25,12 +25,6 @@ internal class DefaultAdd(ISchemaColumn column, string tableName)
 	}
 
 	/// <summary>
-	/// Gets the DDL command text for adding the default constraint.
-	/// </summary>
-	/// <value>
-	/// The ALTER TABLE ADD CONSTRAINT DEFAULT statement with the parsed default value.
-	/// </value>
-	/// <summary>
 	/// Builds the statement that adds the column's default constraint, without executing it.
 	/// </summary>
 	/// <param name="context">The execution context that names the constraint.</param>
@@ -42,6 +36,12 @@ internal class DefaultAdd(ISchemaColumn column, string tableName)
 		return CommandText;
 	}
 
+	/// <summary>
+	/// Gets the DDL command text for adding the default constraint.
+	/// </summary>
+	/// <value>
+	/// The ALTER TABLE ADD CONSTRAINT DEFAULT statement with the parsed default value.
+	/// </value>
 	private string CommandText
 	{
 		get
