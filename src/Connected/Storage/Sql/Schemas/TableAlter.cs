@@ -8,10 +8,10 @@ namespace Connected.Storage.Sql.Schemas;
 /// </summary>
 /// <remarks>
 /// This transaction performs incremental alterations to an existing table structure without
-/// requiring table recreation. It handles index modifications, column drops, and column alterations
-/// in a coordinated sequence to ensure referential integrity is maintained. The operation first
+/// requiring table recreation. It handles index modifications, column drops, column alterations and
+/// column additions in a coordinated sequence to ensure referential integrity is maintained. The operation first
 /// identifies and drops indexes that no longer match the target schema, then processes column
-/// changes, and finally creates new indexes. This approach minimizes disruption to existing data
+/// changes, adds the new columns, and finally creates new indexes. This approach minimizes disruption to existing data
 /// while applying schema changes efficiently. The transaction intelligently compares existing and
 /// target index definitions to avoid unnecessary drops and recreations of matching indexes.
 /// </remarks>
@@ -51,6 +51,16 @@ internal class TableAlter(ILogger logger, ExistingSchema schema)
 				await new ColumnDrop(existingColumn, schema).Execute(Context);
 			else
 				await new ColumnAlter(column, schema, existingColumn).Execute(Context);
+		}
+
+		/*
+		 * Add the columns the table does not have yet. TableSynchronize sends a new identity column to a
+		 * recreate, so every column added here can be added in place.
+		 */
+		foreach (var column in Context.Schema.Columns)
+		{
+			if (!schema.Columns.Any(f => string.Equals(f.Name, column.Name, StringComparison.OrdinalIgnoreCase)))
+				await new ColumnAdd(column).Execute(Context);
 		}
 
 		/*
