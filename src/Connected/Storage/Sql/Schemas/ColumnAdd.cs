@@ -7,11 +7,12 @@ namespace Connected.Storage.Sql.Schemas;
 /// Adds a new column to an existing database table.
 /// </summary>
 /// <remarks>
-/// This transaction generates and executes the ALTER TABLE ADD COLUMN DDL statement for adding
-/// a new column to a table. After adding the column, it handles additional operations such as
-/// primary key constraint creation and default value assignment if specified in the column definition.
-/// The operation ensures that all column characteristics including constraints and defaults are
-/// properly applied during the column addition process.
+/// This transaction generates and executes the ALTER TABLE ADD statement for adding a new column to a table,
+/// with its default constraint in the same statement. SQL Server adds a nullable column as a metadata-only
+/// change, without touching the rows; a NOT NULL column can only be added to a table with rows when it carries a
+/// default, which fills the existing rows, so the default has to be part of the ADD rather than added after it. A
+/// nullable column with a default is added WITH VALUES, so its existing rows get the default too.
+/// After adding the column it creates the primary key constraint if the column is the primary key.
 /// </remarks>
 internal class ColumnAdd(ISchemaColumn column)
 	: ColumnTransaction(column)
@@ -20,39 +21,50 @@ internal class ColumnAdd(ISchemaColumn column)
 	protected override async Task OnExecute()
 	{
 		/*
-		 * Execute the ALTER TABLE ADD COLUMN statement to add the new column.
+		 * Name the default constraint the same way DefaultAdd does, so a later DefaultDrop finds it.
 		 */
-		await Context.Execute(CommandText);
+		var defaultName = string.IsNullOrWhiteSpace(Column.DefaultValue)
+			? null
+			: Context.GenerateConstraintName(Context.Schema.Schema, Context.Schema.Name, ConstraintNameType.Default);
+
+		await Context.Execute(CommandTextFor(Context.Schema.Schema, Context.Schema.Name, Column, defaultName));
 
 		/*
 		 * If the column is designated as a primary key, create the primary key constraint.
 		 */
 		if (Column.IsPrimaryKey)
 			await new PrimaryKeyAdd(Column).Execute(Context);
-
-		/*
-		 * If a default value is specified, add the default constraint to the column.
-		 */
-		if (!string.IsNullOrWhiteSpace(Column.DefaultValue))
-			await new DefaultAdd(Column, Context.Schema.Name).Execute(Context);
 	}
 
 	/// <summary>
-	/// Gets the DDL command text for adding the column.
+	/// Builds the ALTER TABLE ADD statement for a column.
 	/// </summary>
-	/// <value>
-	/// The ALTER TABLE ADD COLUMN statement with column definition.
-	/// </value>
-	private string CommandText
+	/// <param name="schema">The table's schema.</param>
+	/// <param name="table">The table's name.</param>
+	/// <param name="column">The column to add.</param>
+	/// <param name="defaultName">The name of the column's default constraint, or <c>null</c> when it has no default.</param>
+	/// <returns>The statement, with the default constraint inline when the column has one, so existing rows get the default.</returns>
+	internal static string CommandTextFor(string schema, string table, ISchemaColumn column, string? defaultName)
 	{
-		get
+		var text = new StringBuilder();
+
+		text.AppendLine($"ALTER TABLE {Escape(schema, table)}");
+		text.Append($"ADD {CreateColumnCommandText(column)}");
+
+		if (defaultName is not null)
 		{
-			var text = new StringBuilder();
+			text.Append($"CONSTRAINT {Escape(defaultName)} DEFAULT {SchemaExtensions.ParseDefaultValue(column.DefaultValue)}");
 
-			text.AppendLine($"ALTER TABLE {Escape(Context.Schema.Schema, Context.Schema.Name)}");
-			text.AppendLine($"ADD COLUMN {CreateColumnCommandText(Column)}");
-
-			return text.ToString();
+			/*
+			 * Without WITH VALUES SQL Server leaves the existing rows of a nullable column NULL; the rows get the
+			 * default, as they did when such a change recreated the table. A NOT NULL column is filled either way.
+			 */
+			if (column.IsNullable)
+				text.Append(" WITH VALUES");
 		}
+
+		text.AppendLine();
+
+		return text.ToString();
 	}
 }
