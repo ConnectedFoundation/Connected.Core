@@ -9,7 +9,7 @@ namespace Connected.Storage.Sql.Schemas;
 /// <remarks>
 /// This transaction handles column modifications by comparing the existing column definition
 /// with the desired column definition and executing the necessary DDL operations to align them.
-/// It manages complex scenarios including data type changes, nullability changes, default value
+/// It manages widening a column, relaxing it to NULL, default value
 /// modifications, and primary key constraint alterations. The operation follows a specific
 /// sequence: drop existing defaults, alter column structure, add new defaults, and manage
 /// primary key constraints to ensure referential integrity is maintained throughout the process.
@@ -26,36 +26,44 @@ internal class ColumnAlter(ISchemaColumn column, ExistingSchema existing, ISchem
 		if (ColumnComparer.Default.Equals(existingColumn, Column))
 			return;
 
-		/*
-		 * Drop existing default constraint if it exists and differs from the new default.
-		 */
-		if (!string.IsNullOrWhiteSpace(existingColumn.DefaultValue))
-		{
-			var existingDefault = SchemaExtensions.ParseDefaultValue(existingColumn.DefaultValue);
-			var def = SchemaExtensions.ParseDefaultValue(Column.DefaultValue);
-
-			if (!string.Equals(existingDefault, def, StringComparison.Ordinal))
-				await new DefaultDrop(Column).Execute(Context);
-		}
-
-		/*
-		 * Execute the ALTER COLUMN statement if structural properties have changed.
-		 * This includes data type, nullability, maximum length, or version tracking changes.
-		 */
-		if (Column.DataType != existingColumn.DataType
-			|| Column.IsNullable != existingColumn.IsNullable
-			|| Column.MaxLength != existingColumn.MaxLength
-			|| Column.IsVersion != existingColumn.IsVersion)
-			await Context.Execute(CommandText);
-
-		/*
-		 * Add new default constraint if the default value has changed and a new one is specified.
-		 */
 		var ed = SchemaExtensions.ParseDefaultValue(existingColumn.DefaultValue);
 		var nd = SchemaExtensions.ParseDefaultValue(Column.DefaultValue);
+		var defaultChanged = !string.Equals(ed, nd, StringComparison.Ordinal);
+		var structural = TableSynchronize.HasStructuralChange(Column, existingColumn);
 
-		if (!string.Equals(ed, nd, StringComparison.Ordinal) && nd is not null)
-			await new DefaultAdd(Column, Context.Schema.Name).Execute(Context);
+		/*
+		 * Drop the existing default constraint if it differs from the new default, or if the column's structure
+		 * changes: SQL Server refuses ALTER COLUMN on a column bound to a default except for some length, precision
+		 * and scale changes, so the default is taken off and put back around the ALTER.
+		 */
+		var dropDefault = !string.IsNullOrWhiteSpace(existingColumn.DefaultValue) && (defaultChanged || structural);
+
+		/*
+		 * The statements go to the server as one batch in one transaction that rolls back on any error: if the ALTER COLUMN
+		 * fails (statistics, an index or a schema-bound view on the column), the dropped default comes back instead
+		 * of being lost.
+		 */
+		var batch = new StringBuilder();
+
+		if (dropDefault && new DefaultDrop(Column).CommandTextFor(Context) is string drop)
+			batch.AppendLine(drop);
+
+		/*
+		 * ALTER COLUMN if the stored definition has changed: data type, nullability, length, version tracking,
+		 * precision, scale or fractional seconds. TableSynchronize sends only changes that keep every stored value
+		 * here (a column relaxed to NULL or widened); the others go to a recreate.
+		 */
+		if (structural)
+			batch.AppendLine(CommandText);
+
+		/*
+		 * Add the default constraint if it was dropped or has changed, and the column declares one.
+		 */
+		if ((dropDefault || defaultChanged) && nd is not null)
+			batch.AppendLine(new DefaultAdd(Column, Context.Schema.Name).CommandTextFor(Context));
+
+		if (batch.Length > 0)
+			await Context.Execute(TransactionFor(batch.ToString()));
 
 		/*
 		 * Handle primary key constraint changes by adding or removing as needed.
@@ -83,5 +91,32 @@ internal class ColumnAlter(ISchemaColumn column, ExistingSchema existing, ISchem
 
 			return text.ToString();
 		}
+	}
+
+	/// <summary>
+	/// Wraps statements in one transaction that rolls back as a whole when any of them fails.
+	/// </summary>
+	/// <param name="statements">The statements, one per line.</param>
+	/// <returns>The batch.</returns>
+	/// <remarks>
+	/// TRY/CATCH rather than XACT_ABORT, which would stay set for the rest of the session. Inside a transaction the
+	/// storage already holds, BEGIN and COMMIT only nest, and the rollback ends that transaction too, which the
+	/// rethrown error would end anyway.
+	/// </remarks>
+	internal static string TransactionFor(string statements)
+	{
+		var text = new StringBuilder();
+
+		text.AppendLine("BEGIN TRY");
+		text.AppendLine("BEGIN TRANSACTION;");
+		text.Append(statements);
+		text.AppendLine("COMMIT TRANSACTION;");
+		text.AppendLine("END TRY");
+		text.AppendLine("BEGIN CATCH");
+		text.AppendLine("IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION;");
+		text.AppendLine("THROW;");
+		text.AppendLine("END CATCH");
+
+		return text.ToString();
 	}
 }
