@@ -33,6 +33,18 @@ internal class DefaultDrop(ISchemaColumn column)
 	}
 
 	/// <summary>
+	/// Builds the statement that drops the column's default constraint, without executing it.
+	/// </summary>
+	/// <param name="context">The execution context holding the existing schema.</param>
+	/// <returns>The statement, or <c>null</c> when the column has no default constraint.</returns>
+	internal string? CommandTextFor(SchemaExecutionContext context)
+	{
+		Bind(context);
+
+		return string.IsNullOrWhiteSpace(DefaultName) ? null : CommandText;
+	}
+
+	/// <summary>
 	/// Gets the DDL command text for dropping the default constraint.
 	/// </summary>
 	/// <value>

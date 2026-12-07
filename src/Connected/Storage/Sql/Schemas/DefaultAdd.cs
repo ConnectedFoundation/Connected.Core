@@ -25,6 +25,18 @@ internal class DefaultAdd(ISchemaColumn column, string tableName)
 	}
 
 	/// <summary>
+	/// Builds the statement that adds the column's default constraint, without executing it.
+	/// </summary>
+	/// <param name="context">The execution context that names the constraint.</param>
+	/// <returns>The statement.</returns>
+	internal string CommandTextFor(SchemaExecutionContext context)
+	{
+		Bind(context);
+
+		return CommandText;
+	}
+
+	/// <summary>
 	/// Gets the DDL command text for adding the default constraint.
 	/// </summary>
 	/// <value>
