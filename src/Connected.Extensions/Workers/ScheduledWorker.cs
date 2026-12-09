@@ -12,7 +12,7 @@ namespace Connected.Workers;
 /// - Continues execution until cancellation is requested
 /// - Gracefully handles cancellation during execution or delay
 /// Derived classes should override OnInvoke to implement the periodic work. Exceptions in OnInvoke are caught and logged
-/// but do not prevent subsequent invocations from being scheduled.
+/// but do not prevent subsequent invocations from being scheduled; each one is reported to <see cref="Worker.OnError"/>.
 /// </remarks>
 public abstract class ScheduledWorker : Worker
 {
@@ -98,12 +98,26 @@ public abstract class ScheduledWorker : Worker
 				 */
 				Count++;
 			}
-			catch
+			catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
 			{
 				/*
-				 * Swallow exceptions from OnInvoke to keep the scheduler running.
-				 * Derived classes should handle and log their own exceptions appropriately.
+				 * The worker is stopping, which is not a failure.
 				 */
+				break;
+			}
+			catch (Exception ex)
+			{
+				/*
+				 * The loop goes on, but the failure is reported to the worker instead of being dropped: a worker that fails in
+				 * every cycle would otherwise stand still without a trace. A report that itself fails must not end the loop.
+				 */
+				try
+				{
+					await OnError(ex);
+				}
+				catch
+				{
+				}
 			}
 
 			/*

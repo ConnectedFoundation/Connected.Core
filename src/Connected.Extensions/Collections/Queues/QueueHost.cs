@@ -124,6 +124,20 @@ public abstract class QueueHost<TEntity, TCache>
 	}
 
 	/// <summary>
+	/// Logs a failed polling cycle, which the scheduler otherwise only survives: a host that fails in every cycle never dequeues anything.
+	/// </summary>
+	/// <param name="ex">The failure.</param>
+	/// <remarks>
+	/// The logger is the one of the last cycle that got as far as a scope; a cycle that failed before that has none to log with.
+	/// </remarks>
+	protected override async Task OnError(Exception ex)
+	{
+		Logger?.LogError(ex, "The queue host {Host} failed to poll its queue.", GetType().FullName);
+
+		await Task.CompletedTask;
+	}
+
+	/// <summary>
 	/// Determines whether a dequeued message should be accepted for processing.
 	/// </summary>
 	/// <param name="queue">The current dispatcher queue.</param>
