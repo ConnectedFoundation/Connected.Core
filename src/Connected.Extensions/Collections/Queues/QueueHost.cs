@@ -254,20 +254,9 @@ public abstract class QueueHost<TEntity, TCache>
 					if (cached.NextVisible > DateTimeOffset.UtcNow)
 						throw new MessageNotVisibleException();
 
-					var cloned = cached.Clone();
-
-					cloned.GetType().GetProperty(nameof(IQueueMessage.NextVisible))?.SetValue(cloned, DateTimeOffset.UtcNow.Add(TimeSpan.FromSeconds(cloned.PopInterval)));
-					cloned.GetType().GetProperty(nameof(IQueueMessage.DequeueTimestamp))?.SetValue(cloned, DateTimeOffset.UtcNow);
-					cloned.GetType().GetProperty(nameof(IQueueMessage.DequeueCount))?.SetValue(cloned, cached.DequeueCount + 1);
-					cloned.GetType().GetProperty(nameof(IQueueMessage.PopReceipt))?.SetValue(cloned, Guid.NewGuid());
-					cloned.GetType().GetProperty(nameof(IQueueMessage.State))?.SetValue(cloned, State.Update);
-
 					await Task.CompletedTask;
 
-					if (cloned is TEntity ce)
-						return ce;
-
-					return default;
+					return Reserve(cached);
 				}, new CallerContext());
 			}
 			catch (MessageNotVisibleException)
@@ -290,6 +279,31 @@ public abstract class QueueHost<TEntity, TCache>
 		}
 
 		return [.. result];
+	}
+
+	/// <summary>
+	/// Reserves a message read again from the cache after the optimistic update of a dequeue lost to a concurrent change.
+	/// </summary>
+	/// <param name="cached">The message as the cache holds it after the refresh.</param>
+	/// <returns>A copy of the message with a new visibility, dequeue count and pop receipt, to be stored in place of the row.</returns>
+	internal static TEntity? Reserve(IQueueMessage cached)
+	{
+		/*
+		 * The cache returns the message typed as the interface. Clone creates an instance of the static type it is given,
+		 * and an interface has none: cast to the concrete entity type first (RA-1249).
+		 */
+		var cloned = cached.Required<TEntity>().Clone();
+
+		cloned.GetType().GetProperty(nameof(IQueueMessage.NextVisible))?.SetValue(cloned, DateTimeOffset.UtcNow.Add(TimeSpan.FromSeconds(cloned.PopInterval)));
+		cloned.GetType().GetProperty(nameof(IQueueMessage.DequeueTimestamp))?.SetValue(cloned, DateTimeOffset.UtcNow);
+		cloned.GetType().GetProperty(nameof(IQueueMessage.DequeueCount))?.SetValue(cloned, cached.DequeueCount + 1);
+		cloned.GetType().GetProperty(nameof(IQueueMessage.PopReceipt))?.SetValue(cloned, Guid.NewGuid());
+		cloned.GetType().GetProperty(nameof(IQueueMessage.State))?.SetValue(cloned, State.Update);
+
+		if (cloned is TEntity ce)
+			return ce;
+
+		return default;
 	}
 
 	/// <summary>
