@@ -29,16 +29,44 @@ public sealed class ScheduledWorkerErrorTests
 			await worker.StopAsync(CancellationToken.None);
 		}
 
-		Assert.AreEqual(2, worker.Reported.Count, "Each failed cycle is reported to OnError.");
-		Assert.IsTrue(worker.Reported.All(f => f.Message == "The cycle failed."));
+		var reported = worker.Snapshot();
+
+		Assert.AreEqual(2, reported.Length, "Each failed cycle is reported to OnError.");
+		Assert.IsTrue(reported.All(f => f.Message == "The cycle failed."));
 	}
 
-	private sealed class FailingWorker(int failures)
+	[TestMethod]
+	public async Task AReportThatFailsDoesNotEndTheLoop()
+	{
+		var worker = new FailingWorker(failures: 2, reportFails: true);
+
+		await worker.StartAsync(TestContext.CancellationTokenSource.Token);
+
+		try
+		{
+			await worker.Succeeded.Task.WaitAsync(TimeSpan.FromSeconds(10), TestContext.CancellationTokenSource.Token);
+		}
+		finally
+		{
+			await worker.StopAsync(CancellationToken.None);
+		}
+
+		Assert.AreEqual(2, worker.Snapshot().Length);
+	}
+
+	private sealed class FailingWorker(int failures, bool reportFails = false)
 		: ScheduledWorker
 	{
 		private int _cycles;
 
-		public List<Exception> Reported { get; } = [];
+		private readonly List<Exception> _reported = [];
+
+		public Exception[] Snapshot()
+		{
+			lock (_reported)
+				return [.. _reported];
+		}
+
 		public TaskCompletionSource Succeeded { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
 		protected override TimeSpan Timer { get; set; } = TimeSpan.FromMilliseconds(10);
@@ -55,8 +83,11 @@ public sealed class ScheduledWorkerErrorTests
 
 		protected override Task OnError(Exception ex)
 		{
-			lock (Reported)
-				Reported.Add(ex);
+			lock (_reported)
+				_reported.Add(ex);
+
+			if (reportFails)
+				throw new InvalidOperationException("The report failed.");
 
 			return Task.CompletedTask;
 		}

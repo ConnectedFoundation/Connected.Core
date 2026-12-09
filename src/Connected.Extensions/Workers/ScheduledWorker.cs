@@ -115,8 +115,12 @@ public abstract class ScheduledWorker : Worker
 				{
 					await OnError(ex);
 				}
-				catch
+				catch (Exception reporting)
 				{
+					/*
+					 * Nowhere else to report it: the standard error stream is the last place.
+					 */
+					Console.Error.WriteLine($"{GetType().FullName} failed to report a failed cycle: {reporting}");
 				}
 			}
 

@@ -128,13 +128,17 @@ public abstract class QueueHost<TEntity, TCache>
 	/// </summary>
 	/// <param name="ex">The failure.</param>
 	/// <remarks>
-	/// The logger is the one of the last cycle that got as far as a scope; a cycle that failed before that has none to log with.
+	/// The logger is the one of the last cycle that got as far as a scope; a cycle that failed before that has none, so the failure is written to the
+	/// standard error stream, which is not lost: a host that stands still without a trace is what this is for.
 	/// </remarks>
-	protected override async Task OnError(Exception ex)
+	protected override Task OnError(Exception ex)
 	{
-		Logger?.LogError(ex, "The queue host {Host} failed to poll its queue.", GetType().FullName);
+		if (Logger is { } logger)
+			logger.LogError(ex, "The queue host {Host} failed to poll its queue.", GetType().FullName);
+		else
+			Console.Error.WriteLine($"The queue host {GetType().FullName} failed to poll its queue: {ex}");
 
-		await Task.CompletedTask;
+		return Task.CompletedTask;
 	}
 
 	/// <summary>
