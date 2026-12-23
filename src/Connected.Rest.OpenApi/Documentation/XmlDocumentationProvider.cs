@@ -28,6 +28,51 @@ internal sealed class XmlDocumentationProvider(ILogger<XmlDocumentationProvider>
 	public string? GetReturns(MethodInfo method) => Lookup(method)?.Returns;
 
 	/// <summary>
+	/// Everything written about a member: its summary, then its remarks, where the rules of a field are kept
+	/// </summary>
+	public string? GetDescription(MemberInfo member)
+	{
+		var documentation = Lookup(member);
+
+		return Join([documentation?.Summary, documentation?.Remarks]);
+	}
+
+	/// <summary>
+	/// What the values of an enum mean, one line per documented value; also for a nullable enum or a list of one.
+	/// Null when the type is no enum or none of its values is documented
+	/// </summary>
+	public string? GetValueDescriptions(Type type)
+	{
+		if (type.IsArray)
+			type = type.GetElementType()!;
+		else if (type.IsGenericType && type.GetGenericArguments() is [var argument])
+			type = argument;
+
+		type = Nullable.GetUnderlyingType(type) ?? type;
+
+		if (!type.IsEnum)
+			return null;
+
+		var lines = Enum.GetNames(type)
+			.Select(f => (Name: f, Text: GetDescription(type.GetField(f)!)))
+			.Where(f => f.Text is not null)
+			.Select(f => $"- {f.Name}: {f.Text}")
+			.ToList();
+
+		return lines.Count == 0 ? null : string.Join('\n', lines);
+	}
+
+	/// <summary>
+	/// The parts that say something, as paragraphs of one description; null when none does
+	/// </summary>
+	public static string? Join(IEnumerable<string?> parts)
+	{
+		var text = string.Join("\n\n", parts.Where(f => !string.IsNullOrWhiteSpace(f)));
+
+		return text.Length == 0 ? null : text;
+	}
+
+	/// <summary>
 	/// The description written on the &lt;param&gt; tag matching this parameter's name
 	/// </summary>
 	public string? GetParameterSummary(ParameterInfo parameter)

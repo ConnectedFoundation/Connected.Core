@@ -12,7 +12,7 @@ namespace Connected.Net.Rest.OpenApi.Generation;
 /// Builds <see cref="OpenApiSchema"/> instances from CLR types via reflection, registering
 /// complex (Dto) types as reusable components keyed by type so recursive graphs terminate.
 /// </summary>
-internal sealed class OpenApiSchemaBuilder(IDictionary<string, OpenApiSchema> components, XmlDocumentationProvider documentation)
+internal sealed class OpenApiSchemaBuilder(IDictionary<string, OpenApiSchema> components, XmlDocumentationProvider documentation, DtoImplementations implementations)
 {
 	private readonly Dictionary<Type, OpenApiSchema> _references = [];
 
@@ -28,6 +28,29 @@ internal sealed class OpenApiSchemaBuilder(IDictionary<string, OpenApiSchema> co
 
 		return BuildReference(type);
 	}
+
+	/// <summary>
+	/// What is known about a field: what it is for, its rules, and what its values mean. The contract's comment comes first;
+	/// the implementing class's stands in where the contract has none.
+	/// </summary>
+	/// <param name="contract">The type an operation takes or returns.</param>
+	/// <param name="property">Its property.</param>
+	public string? Describe(Type contract, PropertyInfo property)
+	{
+		var text = documentation.GetDescription(property);
+
+		if (text is null && implementations.FindProperty(contract, property) is PropertyInfo implementing)
+			text = documentation.GetDescription(implementing);
+
+		return XmlDocumentationProvider.Join([text, documentation.GetValueDescriptions(property.PropertyType)]);
+	}
+
+	/// <summary>
+	/// Whether a request without the field is refused, by the contract or by the class the request is validated against.
+	/// </summary>
+	/// <param name="contract">The type an operation takes.</param>
+	/// <param name="property">Its property.</param>
+	public bool IsRequired(Type contract, PropertyInfo property) => implementations.FindAttribute<RequiredAttribute>(contract, property) is not null;
 
 	private static bool TryBuildPrimitive(Type type, out OpenApiSchema schema)
 	{
@@ -165,7 +188,7 @@ internal sealed class OpenApiSchemaBuilder(IDictionary<string, OpenApiSchema> co
 
 			var propertySchema = Build(property.PropertyType);
 
-			ApplyPropertyConstraints(property, propertySchema, schema);
+			ApplyPropertyConstraints(type, property, propertySchema, schema);
 
 			schema.Properties[property.Name.ToCamelCase()] = propertySchema;
 		}
@@ -173,7 +196,7 @@ internal sealed class OpenApiSchemaBuilder(IDictionary<string, OpenApiSchema> co
 		return reference;
 	}
 
-	private void ApplyPropertyConstraints(PropertyInfo property, OpenApiSchema propertySchema, OpenApiSchema owner)
+	private void ApplyPropertyConstraints(Type contract, PropertyInfo property, OpenApiSchema propertySchema, OpenApiSchema owner)
 	{
 		/*
 		 * OpenAPI 3.0 treats $ref as an exclusive keyword, so constraints only apply to
@@ -183,17 +206,17 @@ internal sealed class OpenApiSchemaBuilder(IDictionary<string, OpenApiSchema> co
 		{
 			propertySchema.Nullable = property.IsNullable();
  
-			if (documentation.GetSummary(property) is string summary)
-				propertySchema.Description = summary;
+			if (Describe(contract, property) is string description)
+				propertySchema.Description = description;
 
-			if (property.FindAttribute<MaxLengthAttribute>() is MaxLengthAttribute maxLength && maxLength.Length > 0)
+			if (implementations.FindAttribute<MaxLengthAttribute>(contract, property) is MaxLengthAttribute maxLength && maxLength.Length > 0)
 				propertySchema.MaxLength = maxLength.Length;
 
-			if (property.FindAttribute<StringLengthAttribute>() is StringLengthAttribute stringLength)
+			if (implementations.FindAttribute<StringLengthAttribute>(contract, property) is StringLengthAttribute stringLength)
 				propertySchema.MaxLength = stringLength.MaximumLength;
 		}
 
-		if (property.FindAttribute<RequiredAttribute>() is not null)
+		if (IsRequired(contract, property))
 			owner.Required.Add(property.Name.ToCamelCase());
 	}
 

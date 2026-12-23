@@ -5,12 +5,16 @@
     <LangVersion>latest</LangVersion>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
+    <!-- The OpenAPI tests read this assembly's own comments, as the document does a service's. -->
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <NoWarn>$(NoWarn);CS1591</NoWarn>
     <TestingPlatformShowTestsFailure>true</TestingPlatformShowTestsFailure>
   </PropertyGroup>
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\Connected\Connected.csproj" />
     <ProjectReference Include="..\..\src\Connected.Extensions\Connected.Extensions.csproj" />
+    <ProjectReference Include="..\..\src\Connected.Rest.OpenApi\Connected.Rest.OpenApi.csproj" />
   </ItemGroup>
 
 </Project>

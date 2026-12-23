@@ -40,7 +40,8 @@ public sealed class OpenApiStartup : Connected.Runtime.Startup
 				var configuration = context.RequestServices.GetRequiredService<IConfigurationService>();
 				var options = context.RequestServices.GetRequiredService<IOptionsMonitor<OpenApiOptions>>();
 				var documentation = context.RequestServices.GetRequiredService<XmlDocumentationProvider>();
-				var document = await new OpenApiDocumentGenerator(runtimeService, configuration, options, documentation).Generate();
+				var implementations = new DtoImplementations(context.RequestServices, context.RequestServices.GetRequiredService<ILogger<DtoImplementations>>());
+				var document = await new OpenApiDocumentGenerator(runtimeService, configuration, options, documentation, implementations).Generate();
 
 				context.Response.ContentType = "application/json";
 
