@@ -17,7 +17,7 @@ namespace Connected.Net.Rest.OpenApi.Generation;
 /// Generates an <see cref="OpenApiDocument"/> describing every Http-accessible service operation
 /// discovered by <see cref="ApiSurfaceScanner"/>.
 /// </summary>
-internal sealed class OpenApiDocumentGenerator(IRuntimeService runtimeService, IConfigurationService configuration, IOptionsMonitor<OpenApiOptions> options, XmlDocumentationProvider documentation)
+internal sealed class OpenApiDocumentGenerator(IRuntimeService runtimeService, IConfigurationService configuration, IOptionsMonitor<OpenApiOptions> options, XmlDocumentationProvider documentation, DtoImplementations implementations)
 {
 	/// <summary>
 	/// Id of the Bearer security scheme declared on the generated document. Every Connected.Core
@@ -56,7 +56,7 @@ internal sealed class OpenApiDocumentGenerator(IRuntimeService runtimeService, I
 		if (!string.IsNullOrWhiteSpace(serverUrl))
 			document.Servers.Add(new OpenApiServer { Url = serverUrl });
 
-		var schemaBuilder = new OpenApiSchemaBuilder(document.Components.Schemas, documentation);
+		var schemaBuilder = new OpenApiSchemaBuilder(document.Components.Schemas, documentation, implementations);
 
 		foreach (var group in descriptors.GroupBy(f => f.Url, StringComparer.OrdinalIgnoreCase))
 		{
@@ -206,7 +206,7 @@ internal sealed class OpenApiDocumentGenerator(IRuntimeService runtimeService, I
 						continue;
 
 					result.Add((property.Name.ToCamelCase(), schemaBuilder.Build(property.PropertyType),
-						property.FindAttribute<RequiredAttribute>() is not null, documentation.GetSummary(property)));
+						schemaBuilder.IsRequired(parameter.ParameterType, property), schemaBuilder.Describe(parameter.ParameterType, property)));
 				}
 			}
 			else if (parameter.ParameterType.IsTypePrimitive() && parameter.Name is not null)
