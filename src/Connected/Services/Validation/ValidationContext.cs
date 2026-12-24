@@ -24,7 +24,7 @@ internal sealed class ValidationContext(/*IHttpContextAccessor http, IAntiforger
 		Validate(results, dto, new Visited());
 
 		if (results.Count > 0)
-			throw new ValidationException(results[0].ErrorMessage);
+			throw new ValidationException(Message(results));
 
 		if (middleware is null)
 			return;
@@ -35,6 +35,18 @@ internal sealed class ValidationContext(/*IHttpContextAccessor http, IAntiforger
 		foreach (var m in middlewares)
 			await m.Invoke(context, dto);
 	}
+
+	/// <summary>
+	/// The refusal's text: every fault found, in the order it was found, so that a caller can correct all of them at once.
+	/// </summary>
+	/// <remarks>
+	/// A text is told once however many items of a collection share it, so a large request with one fault repeated in every
+	/// item still gets a short refusal. A single fault is told by its own text, unchanged.
+	/// </remarks>
+	/// <param name="results">The faults found; at least one.</param>
+	/// <returns>The texts separated by a space.</returns>
+	private static string Message(List<ValidationResult> results) =>
+		string.Join(" ", results.Select(f => f.ErrorMessage).Where(f => !string.IsNullOrEmpty(f)).Distinct());
 
 	//private async Task ValidateAntiforgery(object? value)
 	//{
@@ -243,6 +255,13 @@ internal sealed class ValidationContext(/*IHttpContextAccessor http, IAntiforger
 			ValidateProperty(results, value, property);
 	}
 
+	/// <summary>
+	/// Validates one member by its attributes and adds every fault to <paramref name="results"/>. It does not stop at the
+	/// first one, so the members after it are validated too.
+	/// </summary>
+	/// <param name="results">Where failed validations are collected.</param>
+	/// <param name="value">The object that holds the member.</param>
+	/// <param name="property">The member to validate.</param>
 	private void ValidateProperty(List<ValidationResult> results, object value, PropertyInfo property)
 	{
 		var attributes = property.GetCustomAttributes(false);
@@ -266,7 +285,8 @@ internal sealed class ValidationContext(/*IHttpContextAccessor http, IAntiforger
 					MemberName = property.Name,
 				};
 
-				val.Validate(GetValue(value, property), ctx);
+				if (val.GetValidationResult(GetValue(value, property), ctx) is { } fault)
+					results.Add(fault);
 			}
 		}
 	}
