@@ -12,7 +12,8 @@ public interface IPrimaryKeyDto<T>
 	: IDto
 {
 	/// <summary>
-	/// Gets or sets the primary key identifier.
+	/// Gets or sets the identifier the record was given when it was added.
 	/// </summary>
+	/// <remarks>It is returned by the operation that adds the record and by those that read it.</remarks>
 	public T Id { get; set; }
 }

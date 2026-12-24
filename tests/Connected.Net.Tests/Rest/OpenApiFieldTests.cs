@@ -1,11 +1,14 @@
 using Connected.Annotations;
 using Connected.Configuration.Authentication;
 using Connected.Configuration;
+using Connected.Net.Rest.Formatters;
 using Connected.Net.Rest.OpenApi.Configuration;
 using Connected.Net.Rest.OpenApi.Documentation;
 using Connected.Net.Rest.OpenApi.Generation;
+using Connected.Reflection;
 using Connected.Runtime;
 using Connected.Services;
+using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
@@ -89,6 +92,56 @@ public sealed class OpenApiFieldTests
 		}
 	}
 
+	/// <summary>A day and a time of day are text, not an object made of their parts.</summary>
+	[TestMethod]
+	public async Task ADayAndATimeOfDayAreText()
+	{
+		var body = await Body();
+
+		Assert.AreEqual(("string", "date"), (body.Properties["bought"].Type, body.Properties["bought"].Format));
+		Assert.AreEqual(("string", "time"), (body.Properties["starts"].Type, body.Properties["starts"].Format));
+		Assert.AreEqual("The day it was bought.", body.Properties["bought"].Description);
+	}
+
+	/// <summary>A dictionary is one object, not a list of pairs, and says what its values may be.</summary>
+	[TestMethod]
+	public async Task ADictionaryIsAnObject()
+	{
+		var body = await Body();
+		var settings = body.Properties["settings"];
+		var counters = body.Properties["counters"];
+
+		Assert.AreEqual("object", settings.Type);
+		Assert.IsNull(settings.AdditionalProperties.Type, "a value of any type");
+		Assert.AreEqual("object", counters.Type);
+		Assert.AreEqual("integer", counters.AdditionalProperties.Type);
+	}
+
+	/// <summary>The shapes the document shows are the ones a request is read from.</summary>
+	[TestMethod]
+	public async Task WhatTheDocumentShowsIsRead()
+	{
+		var context = new DefaultHttpContext();
+		context.Request.Body = new MemoryStream("""{ "bought": "2026-12-24", "starts": "06:00:00", "settings": { "name": "Line 2", "speed": 0 } }"""u8.ToArray());
+
+		var dto = Serializer.Merge(new InsertMachineDto { Meter = new MeterDto() }, await new JsonFormatter { Context = context }.ParseArguments());
+
+		Assert.AreEqual(new DateOnly(2026, 12, 24), dto.Bought);
+		Assert.AreEqual(new TimeOnly(6, 0), dto.Starts);
+		Assert.AreEqual("Line 2", dto.Settings!["name"]);
+		Assert.AreEqual(0d, Convert.ToDouble(dto.Settings["speed"]));
+	}
+
+	/// <summary>A patch says how the changes are written; its type lives in another assembly, which has to ship its comments.</summary>
+	[TestMethod]
+	public void APatchSaysHowTheChangesAreWritten()
+	{
+		var documentation = new XmlDocumentationProvider(NullLogger<XmlDocumentationProvider>.Instance);
+
+		StringAssert.StartsWith(documentation.GetDescription(typeof(IPropertyProvider).GetProperty(nameof(IPropertyProvider.Properties))!), "Gets or sets the fields to change");
+		StringAssert.StartsWith(documentation.GetDescription(typeof(IPrimaryKeyDto<int>).GetProperty(nameof(IPrimaryKeyDto<int>.Id))!), "Gets or sets the identifier");
+	}
+
 	private static async Task<OpenApiSchema> Body() => Body(await Generate(Services()));
 
 	private static OpenApiSchema Body(OpenApiDocument document) => document.Paths.Single().Value.Operations[OperationType.Post].RequestBody.Content["application/json"].Schema;
@@ -161,6 +214,18 @@ public interface IInsertMachineDto : IDto
 
 	int? Cavities { get; set; }
 
+	/// <summary>The day it was bought.</summary>
+	DateOnly? Bought { get; set; }
+
+	/// <summary>When its first shift begins.</summary>
+	TimeOnly? Starts { get; set; }
+
+	/// <summary>Its settings, by name.</summary>
+	Dictionary<string, object?>? Settings { get; set; }
+
+	/// <summary>Its counters, by name.</summary>
+	Dictionary<string, int>? Counters { get; set; }
+
 	/// <summary>The machine's hour meter.</summary>
 	IMeterDto? Meter { get; set; }
 }
@@ -184,6 +249,14 @@ internal sealed class InsertMachineDto : Dto, IInsertMachineDto
 
 	/// <summary>How many pieces one cycle makes.</summary>
 	public int? Cavities { get; set; }
+
+	public DateOnly? Bought { get; set; }
+
+	public TimeOnly? Starts { get; set; }
+
+	public Dictionary<string, object?>? Settings { get; set; }
+
+	public Dictionary<string, int>? Counters { get; set; }
 
 	public IMeterDto? Meter { get; set; }
 }

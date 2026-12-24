@@ -11,7 +11,10 @@ namespace Connected.Services;
 public interface IPropertyProvider
 {
 	/// <summary>
-	/// Gets or sets the dictionary of dynamic properties.
+	/// Gets or sets the fields to change, by name, each with its new value.
 	/// </summary>
+	/// <remarks>
+	/// Written as one object, for example <c>{ "name": "Line 2" }</c>. A field that is not named here is not changed.
+	/// </remarks>
 	Dictionary<string, object?> Properties { get; set; }
 }
