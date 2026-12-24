@@ -23,6 +23,9 @@ internal sealed class OpenApiSchemaBuilder(IDictionary<string, OpenApiSchema> co
 		if (TryBuildPrimitive(type, out var primitive))
 			return primitive;
 
+		if (TryBuildDictionary(type, out var dictionary))
+			return dictionary;
+
 		if (TryBuildEnumerable(type, out var array))
 			return array;
 
@@ -69,6 +72,22 @@ internal sealed class OpenApiSchemaBuilder(IDictionary<string, OpenApiSchema> co
 		if (type == typeof(DateTime) || type == typeof(DateTimeOffset))
 		{
 			schema = new OpenApiSchema { Type = "string", Format = "date-time" };
+			return true;
+		}
+
+		/*
+		 * A day and a time of day are read from text. Without these two they would be described by the parts of their
+		 * .NET type, and a request written that way arrives without the value.
+		 */
+		if (type == typeof(DateOnly))
+		{
+			schema = new OpenApiSchema { Type = "string", Format = "date" };
+			return true;
+		}
+
+		if (type == typeof(TimeOnly))
+		{
+			schema = new OpenApiSchema { Type = "string", Format = "time" };
 			return true;
 		}
 
@@ -126,6 +145,35 @@ internal sealed class OpenApiSchemaBuilder(IDictionary<string, OpenApiSchema> co
 
 		schema = null!;
 		return false;
+	}
+
+	/// <summary>
+	/// A dictionary is written as one JSON object, its keys as the names of the fields. It has to be recognised before the
+	/// enumerables, because it is also a list of pairs, and a request that sends it as a list arrives without any of them.
+	/// </summary>
+	private bool TryBuildDictionary(Type type, out OpenApiSchema schema)
+	{
+		var dictionary = new[] { type }.Concat(type.GetInterfaces())
+			.FirstOrDefault(f => f.IsGenericType && (f.GetGenericTypeDefinition() == typeof(IDictionary<,>) || f.GetGenericTypeDefinition() == typeof(IReadOnlyDictionary<,>)));
+
+		if (dictionary is null)
+		{
+			schema = null!;
+			return false;
+		}
+
+		var value = dictionary.GetGenericArguments()[1];
+
+		schema = new OpenApiSchema
+		{
+			Type = "object",
+			/*
+			 * A value of any type is described by an empty schema; "object" would rule out text and numbers.
+			 */
+			AdditionalProperties = value == typeof(object) ? new OpenApiSchema() : Build(value)
+		};
+
+		return true;
 	}
 
 	private bool TryBuildEnumerable(Type type, out OpenApiSchema schema)

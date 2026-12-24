@@ -21,6 +21,9 @@
 		<IsPackable>true</IsPackable>
 		<PackageIcon>ConnectedLogo.png</PackageIcon>
 		<SponsorableLibrary>false</SponsorableLibrary>
+		<!-- The API document describes the fields of these types, such as the id and the properties of a patch, from their comments. -->
+		<GenerateDocumentationFile>true</GenerateDocumentationFile>
+		<NoWarn>$(NoWarn);CS1591</NoWarn>
 	</PropertyGroup>
 
 	<ItemGroup>
