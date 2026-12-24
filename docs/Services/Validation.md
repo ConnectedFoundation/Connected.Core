@@ -10,7 +10,16 @@ Every service call validates its request (`IDto`) before the operation runs
   enum values that must be defined, and `<script>` in writable string members. Then its non-public members' attributes.
 - Not walked: null, `Type`, primitives and every value type, and members marked `[SkipValidation]` (they are not even
   read).
-- The first failure is thrown as a `ValidationException`; validator middleware (`IValidator<TDto>`) runs after the walk.
+- The failures are thrown together as one `ValidationException`; validator middleware (`IValidator<TDto>`) runs only when
+  the walk found none.
+
+## What the refusal says
+
+- Every fault found is named in one message, in the order the members are declared, separated by a space:
+  `The material field is required. The supplier field is required.` A caller can correct them all before it tries again.
+- A single fault keeps its own message, unchanged. The same message is told once, also when many items of a collection share it.
+- The walk goes one level at a time: faults inside a complex member or a collection item are looked for only when the object
+  above has none, because an object that is itself wrong would give repeated or misleading messages about what it holds.
 
 ## How the walk ends
 
