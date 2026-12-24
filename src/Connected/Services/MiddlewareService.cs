@@ -4,12 +4,18 @@ using Connected.Runtime;
 using System.Collections.Concurrent;
 using System.Collections.Immutable;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 
 namespace Connected.Services;
 
 internal class MiddlewareService : IMiddlewareService
 {
 	private static readonly Lock _lock = new();
+	/*
+	 * A type's attributes never change, and reading them by reflection creates them anew each time. Every call asks, so they are read once
+	 * per type. The table holds its types weakly, so a type that is unloaded is not kept alive by it.
+	 */
+	private static readonly ConditionalWeakTable<Type, (string? Method, Type Argument)[]> Bindings = new();
 
 	static MiddlewareService()
 	{
@@ -198,31 +204,12 @@ internal class MiddlewareService : IMiddlewareService
 		if (context is null)
 			return true;
 
-		var attributes = type.GetCustomAttributes();
-		var targetType = typeof(MiddlewareAttribute<>).FullName;
-		var hasMiddlewareAttribute = false;
+		var bindings = Bindings.GetValue(type, ReadBindings);
 
-		foreach (var attribute in attributes)
+		foreach (var (method, argument) in bindings)
 		{
-			if (!attribute.GetType().IsGenericType)
+			if (!string.Equals(method, context.Method, StringComparison.Ordinal))
 				continue;
-
-			var attributeType = attribute.GetType().GetGenericTypeDefinition().FullName;
-
-			if (!string.Equals(attributeType, targetType, StringComparison.Ordinal))
-				continue;
-
-			hasMiddlewareAttribute = true;
-
-			var method = attribute.GetType().GetProperty(nameof(MiddlewareAttribute<object>.Method));
-
-			if (method is null)
-				continue;
-
-			if (!string.Equals(method.GetValue(attribute) as string, context.Method, StringComparison.Ordinal))
-				continue;
-
-			var argument = attribute.GetType().GetGenericArguments()[0];
 
 			if (argument == context.Sender?.GetType())
 				return true;
@@ -238,7 +225,30 @@ internal class MiddlewareService : IMiddlewareService
 			}
 		}
 
-		return !hasMiddlewareAttribute;
+		// A type bound to nothing is taken by every caller.
+		return bindings.Length == 0;
+	}
+
+	/// <summary>
+	/// The components and methods a middleware type is bound to by its <see cref="MiddlewareAttribute{TComponent}"/> attributes.
+	/// </summary>
+	private static (string? Method, Type Argument)[] ReadBindings(Type type)
+	{
+		var result = new List<(string? Method, Type Argument)>();
+
+		foreach (var attribute in type.GetCustomAttributes())
+		{
+			var attributeType = attribute.GetType();
+
+			if (!attributeType.IsGenericType || attributeType.GetGenericTypeDefinition() != typeof(MiddlewareAttribute<>))
+				continue;
+
+			var method = attributeType.GetProperty(nameof(MiddlewareAttribute<object>.Method));
+
+			result.Add((method?.GetValue(attribute) as string, attributeType.GetGenericArguments()[0]));
+		}
+
+		return [.. result];
 	}
 
 	private void Initialize()

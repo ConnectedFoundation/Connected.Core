@@ -48,6 +48,61 @@ public sealed class ValidationContextTests
 		StringAssert.Contains(ex.Message, "name");
 	}
 
+	/// <summary>A request with several members that can each be at fault.</summary>
+	private sealed class LotDto : Dto
+	{
+		[Required]
+		public string? Material { get; set; }
+
+		[Required]
+		public string? Supplier { get; set; }
+
+		[Required]
+		[MinLength(2)]
+		public string? Unit { get; set; }
+
+		public List<Item> Items { get; set; } = [];
+	}
+
+	/// <summary>Every member at fault is named in one refusal, in the order the request declares them.</summary>
+	[TestMethod]
+	public async Task Every_member_at_fault_is_named_at_once()
+	{
+		var ex = await Assert.ThrowsExceptionAsync<ValidationException>(() => Validate(new LotDto()));
+
+		Assert.AreEqual("The material field is required. The supplier field is required. The unit field is required.", ex.Message);
+	}
+
+	/// <summary>A request with a single fault is refused with that fault's own message and nothing else.</summary>
+	[TestMethod]
+	public async Task A_single_fault_keeps_its_own_message()
+	{
+		var ex = await Assert.ThrowsExceptionAsync<ValidationException>(() => Validate(new LotDto { Material = "M", Supplier = "S" }));
+
+		Assert.AreEqual("The unit field is required.", ex.Message);
+	}
+
+	/// <summary>A member that is missing and one that is sent but wrong are told together.</summary>
+	[TestMethod]
+	public async Task A_missing_member_and_a_wrong_one_are_told_together()
+	{
+		var ex = await Assert.ThrowsExceptionAsync<ValidationException>(() => Validate(new LotDto { Material = "M", Unit = "k" }));
+
+		StringAssert.Contains(ex.Message, "supplier");
+		StringAssert.Contains(ex.Message, "unit");
+		Assert.IsFalse(ex.Message.Contains("material"));
+	}
+
+	/// <summary>The same fault in many items of a collection is told once, not once per item.</summary>
+	[TestMethod]
+	public async Task The_same_fault_in_many_items_is_told_once()
+	{
+		var items = Enumerable.Range(0, 1000).Select(_ => new Item { Name = null }).ToList();
+		var ex = await Assert.ThrowsExceptionAsync<ValidationException>(() => Validate(new LotDto { Material = "M", Supplier = "S", Unit = "kg", Items = items }));
+
+		Assert.AreEqual("The name field is required.", ex.Message);
+	}
+
 	/// <summary>A node that can point at another, so two can form a cycle.</summary>
 	private sealed class Node
 	{
