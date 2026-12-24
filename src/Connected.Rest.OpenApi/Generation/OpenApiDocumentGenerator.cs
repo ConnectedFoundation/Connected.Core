@@ -56,6 +56,9 @@ internal sealed class OpenApiDocumentGenerator(IRuntimeService runtimeService, I
 		if (!string.IsNullOrWhiteSpace(serverUrl))
 			document.Servers.Add(new OpenApiServer { Url = serverUrl });
 
+		foreach (var (status, description) in Refusals)
+			document.Components.Responses[RefusalId(status)] = Refusal(description);
+
 		var schemaBuilder = new OpenApiSchemaBuilder(document.Components.Schemas, documentation, implementations);
 
 		foreach (var group in descriptors.GroupBy(f => f.Url, StringComparer.OrdinalIgnoreCase))
@@ -166,8 +169,45 @@ internal sealed class OpenApiDocumentGenerator(IRuntimeService runtimeService, I
 				}
 			};
 
+		/*
+		 * The status of a refusal is decided in one place for every operation (RestRequest), so each operation refers to
+		 * the same answers instead of repeating them.
+		 */
+		foreach (var (status, _) in Refusals)
+			operation.Responses[status] = new OpenApiResponse { Reference = new OpenApiReference { Type = ReferenceType.Response, Id = RefusalId(status) } };
+
 		return operation;
 	}
+
+	/// <summary>The answers any operation can give instead of its result, by status, with what each one means.</summary>
+	private static readonly (string Status, string Description)[] Refusals =
+	[
+		("400", "The request is refused: a required field is missing, a value is not allowed, or a code names something that does not exist. The message says what is wrong."),
+		("401", "The caller is not signed in, or the token is not valid."),
+		("403", "The caller is signed in but may not do this."),
+		("default", "Any other failure. The message says what went wrong.")
+	];
+
+	private static string RefusalId(string status) => $"Refusal{status.ToPascalCase()}";
+
+	private static OpenApiResponse Refusal(string description) => new()
+	{
+		Description = description,
+		Content = new Dictionary<string, OpenApiMediaType>
+		{
+			["application/json"] = new OpenApiMediaType
+			{
+				Schema = new OpenApiSchema
+				{
+					Type = "object",
+					Properties = new Dictionary<string, OpenApiSchema>
+					{
+						["message"] = new OpenApiSchema { Type = "string", Description = "What was wrong, in English." }
+					}
+				}
+			}
+		}
+	};
 
 	private static string OperationIdSegment(string url)
 	{

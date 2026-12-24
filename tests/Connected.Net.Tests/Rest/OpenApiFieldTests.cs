@@ -16,6 +16,7 @@ using Microsoft.OpenApi.Models;
 using System.Collections.Immutable;
 using System.ComponentModel.DataAnnotations;
 using System.Reflection;
+using System.Text;
 
 namespace Connected.Net.Tests.Rest;
 
@@ -90,6 +91,53 @@ public sealed class OpenApiFieldTests
 			Assert.AreEqual(0, body.Required.Count);
 			StringAssert.StartsWith(body.Properties["parent"].Description, "The code of the site");
 		}
+	}
+
+	/// <summary>An operation says how it refuses, in the form the answer has.</summary>
+	[TestMethod]
+	public async Task AnOperationSaysHowItRefuses()
+	{
+		var document = await Generate(Services());
+		var responses = document.Paths.Single().Value.Operations[OperationType.Post].Responses;
+
+		CollectionAssert.AreEquivalent(new[] { "200", "400", "401", "403", "default" }, responses.Keys.ToArray());
+
+		foreach (var (status, response) in responses.Where(f => f.Key != "200"))
+		{
+			var refusal = document.Components.Responses[response.Reference.Id];
+
+			Assert.IsFalse(string.IsNullOrWhiteSpace(refusal.Description), status);
+			Assert.AreEqual("string", refusal.Content["application/json"].Schema.Properties["message"].Type, status);
+		}
+	}
+
+	/// <summary>The rule of a moment follows its own text, and no other field gets it.</summary>
+	[TestMethod]
+	public async Task AMomentSaysThatItsOffsetIsNeeded()
+	{
+		var body = await Body();
+
+		StringAssert.StartsWith(body.Properties["installedAt"].Description, "When it was installed.");
+		StringAssert.Contains(body.Properties["installedAt"].Description, "Written with its offset from UTC");
+		Assert.IsFalse(body.Properties["code"].Description.Contains("offset", StringComparison.Ordinal));
+	}
+
+	/// <summary>What the document says about a moment is what happens: with its offset it is kept, without it is the server's local time.</summary>
+	[TestMethod]
+	public async Task AMomentIsReadAsTheDocumentSays()
+	{
+		async Task<DateTimeOffset?> Read(string value)
+		{
+			var context = new DefaultHttpContext();
+			context.Request.Body = new MemoryStream(Encoding.UTF8.GetBytes($$"""{ "installedAt": "{{value}}" }"""));
+
+			return Serializer.Merge(new InsertMachineDto { Meter = new MeterDto() }, await new JsonFormatter { Context = context }.ParseArguments()).InstalledAt;
+		}
+
+		var local = new DateTime(2026, 1, 31, 6, 0, 0);
+
+		Assert.AreEqual(TimeSpan.FromHours(3), (await Read("2026-01-31T06:00:00+03:00"))!.Value.Offset);
+		Assert.AreEqual(new DateTimeOffset(local, TimeZoneInfo.Local.GetUtcOffset(local)), await Read("2026-01-31T06:00:00"));
 	}
 
 	/// <summary>A day and a time of day are text, not an object made of their parts.</summary>
@@ -214,6 +262,9 @@ public interface IInsertMachineDto : IDto
 
 	int? Cavities { get; set; }
 
+	/// <summary>When it was installed.</summary>
+	DateTimeOffset? InstalledAt { get; set; }
+
 	/// <summary>The day it was bought.</summary>
 	DateOnly? Bought { get; set; }
 
@@ -249,6 +300,8 @@ internal sealed class InsertMachineDto : Dto, IInsertMachineDto
 
 	/// <summary>How many pieces one cycle makes.</summary>
 	public int? Cavities { get; set; }
+
+	public DateTimeOffset? InstalledAt { get; set; }
 
 	public DateOnly? Bought { get; set; }
 
