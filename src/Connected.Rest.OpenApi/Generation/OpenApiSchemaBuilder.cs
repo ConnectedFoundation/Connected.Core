@@ -42,8 +42,16 @@ internal sealed class OpenApiSchemaBuilder(IDictionary<string, OpenApiSchema> co
 		if (text is null && implementations.FindProperty(contract, property) is PropertyInfo implementing)
 			text = documentation.GetDescription(implementing);
 
-		return XmlDocumentationProvider.Join([text, documentation.GetValueDescriptions(property.PropertyType)]);
+		return XmlDocumentationProvider.Join([text, documentation.GetValueDescriptions(property.PropertyType), OffsetRule(property.PropertyType)]);
 	}
+
+	/// <summary>
+	/// How a moment has to be written; null for a field of any other type. It holds for every such field, so it is said here
+	/// and not in each comment. A moment without its offset is not refused: it is read as the server's local time.
+	/// </summary>
+	private static string? OffsetRule(Type type) => (Nullable.GetUnderlyingType(type) ?? type) == typeof(DateTimeOffset)
+		? "Written with its offset from UTC, for example 2026-01-31T06:00:00+01:00. Without the offset it is read in the server's time zone, which may not be the sender's."
+		: null;
 
 	/// <summary>
 	/// Whether a request without the field is refused, by the contract or by the class the request is validated against.
