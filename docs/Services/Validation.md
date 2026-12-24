@@ -3,6 +3,23 @@
 Every service call validates its request (`IDto`) before the operation runs
 (`src/Connected/Services/Validation/ValidationContext.cs`, called from `Service.Validate`).
 
+## Before the walk: a value that cannot be read
+
+A request is read into the object its operation takes (`RequestMerger`) before anything is validated. A value that is not what
+its field holds ends the request with a `ValidationException` (400) that names the field and the value:
+`The value of the 'parts[1].mass' field cannot be read: 'heavy'.`
+
+- **Refused:** a text that is no date, number, flag or name of the enum; an empty text for anything but a text; a number too large for
+  its field; a list or an object where one value belongs, and the other way round; an object where a list belongs; a body that is not
+  an object. The first one found is told.
+- **Not refused:** a field left out or sent as null (whether it may be missing is for the walk below), a name the operation does
+  not know, and one value where a list belongs, which is read as a list of one.
+- **Patches:** `EntityTopic.Patch` and `TryGetProperty` read the changed values the same way.
+- **Own binders:** a DTO with a `[DtoBinder]` is read by its binder. One that calls `Serializer.Merge` still drops what does not fit.
+- **Not covered:** gRPC requests and copies between objects of the server use `Serializer.Merge`, which passes over what does not fit.
+
+Tests: `tests/Connected.Net.Tests/Rest/UnreadableValueTests.cs`.
+
 ## What is walked
 
 - The request object and, recursively, every complex public member and every item of every collection member.

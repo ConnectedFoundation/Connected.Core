@@ -1,6 +1,7 @@
 using Connected.Reflection;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using System.ComponentModel.DataAnnotations;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -31,6 +32,12 @@ internal class JsonFormatter : Formatter
 
 		if (JsonNode.Parse(text, new JsonNodeOptions { PropertyNameCaseInsensitive = true }) is not JsonNode node)
 			return default;
+
+		/*
+		 * Only an object names its values. A list or a single value would be passed over, and the request taken as empty.
+		 */
+		if (node is JsonArray { Count: > 0 } or JsonValue)
+			throw new ValidationException(RestStrings.ValBodyNotObject);
 
 		return WithRouteValues(node.ToDictionary());
 	}

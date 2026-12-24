@@ -1,6 +1,7 @@
 ﻿using Connected.Caching;
 using Connected.Entities;
 using Connected.Notifications;
+using Connected.Reflection.Merging;
 using Connected.Services;
 using Connected.Services.Validation;
 using Connected.Storage;
@@ -129,12 +130,21 @@ public abstract class EntityTopic<TEntity, TEntityImplementation, TPrimaryKey>(I
 			await events.Updated(sender, sender.Caller.Sender, entity.Id);
 	}
 
+	/// <summary>
+	/// Refuses a change of a field that does not exist, and a value its field cannot hold. The merge passes over such a value,
+	/// so the change would be answered as done without being stored.
+	/// </summary>
 	private static void ValidateProperties<TUpdateDto>(IPatchDto<TPrimaryKey> dto)
 		where TUpdateDto : IDto
 	{
 		var mock = new Dto<TUpdateDto>().Value;
+		var merger = new RequestMerger();
 
 		foreach (var item in dto.Properties)
-			_ = mock.GetType().GetProperty(item.Key, BindingFlags.Public | BindingFlags.Instance | BindingFlags.GetProperty | BindingFlags.SetProperty | BindingFlags.IgnoreCase) ?? throw new ValidationException($"{SR.ErrInvalidProperty} {typeof(TUpdateDto).Name}.{item.Key}");
+		{
+			var property = mock.GetType().GetProperty(item.Key, BindingFlags.Public | BindingFlags.Instance | BindingFlags.GetProperty | BindingFlags.SetProperty | BindingFlags.IgnoreCase) ?? throw new ValidationException($"{SR.ErrInvalidProperty} {typeof(TUpdateDto).Name}.{item.Key}");
+
+			_ = merger.Read(item.Value, property.PropertyType, item.Key);
+		}
 	}
 }

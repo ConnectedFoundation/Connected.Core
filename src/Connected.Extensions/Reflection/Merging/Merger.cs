@@ -1,3 +1,4 @@
+using Connected.Services;
 using System.Collections;
 using System.Collections.Generic;
 using System.Reflection;
@@ -34,5 +35,16 @@ internal abstract class Merger
 			result.Add(en.Current);
 
 		return result;
+	}
+
+	/// <summary>
+	/// Creates an object of the given type, or of the type registered for it when it is an interface.
+	/// </summary>
+	protected static object CreateInstance(Type propertyType)
+	{
+		if (propertyType.IsInterface)
+			return Dto.Factory.Create(propertyType) ?? throw new NullReferenceException(SR.ErrInterfaceNoImplementation);
+
+		return Activator.CreateInstance(propertyType) ?? throw new NullReferenceException(SR.ErrCannotCreateInstance);
 	}
 }

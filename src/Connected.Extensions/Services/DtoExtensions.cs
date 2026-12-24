@@ -1,5 +1,6 @@
 using Connected.Entities;
 using Connected.Reflection;
+using Connected.Reflection.Merging;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Connected.Services;
@@ -216,7 +217,7 @@ public static class DtoExtensions
 				return caseInsensitiveResult;
 
 			if (property.Value is not null)
-				return Types.Convert<TReturnValue>(property.Value);
+				return (TReturnValue?)new RequestMerger().Read(property.Value, typeof(TReturnValue), property.Key);
 		}
 
 		return default;

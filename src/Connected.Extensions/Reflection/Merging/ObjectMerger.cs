@@ -304,11 +304,4 @@ internal sealed class ObjectMerger : Merger
 		property.SetValue(destination, propertyValue);
 	}
 
-	private static object CreateInstance(Type propertyType)
-	{
-		if (propertyType.IsInterface)
-			return Dto.Factory.Create(propertyType) ?? throw new NullReferenceException(SR.ErrInterfaceNoImplementation);
-
-		return Activator.CreateInstance(propertyType) ?? throw new NullReferenceException(SR.ErrCannotCreateInstance);
-	}
 }
