@@ -70,4 +70,10 @@
   <data name="ValParseRequestArguments" xml:space="preserve">
     <value>Could not parse request arguments for dto</value>
   </data>
+  <data name="ValUnreadableValue" xml:space="preserve">
+    <value>The value of the '{0}' field cannot be read: '{1}'.</value>
+  </data>
+  <data name="ValBodyNotObject" xml:space="preserve">
+    <value>The body of the request must be an object with the names of the fields.</value>
+  </data>
 </root>

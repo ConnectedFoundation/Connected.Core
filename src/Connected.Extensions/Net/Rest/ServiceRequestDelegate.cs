@@ -2,6 +2,7 @@ using Connected.Annotations;
 using Connected.Net.Rest.Dtos;
 using Connected.Net.Rest.Formatters;
 using Connected.Reflection;
+using Connected.Reflection.Merging;
 using Connected.Services;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
@@ -202,9 +203,16 @@ internal sealed class ServiceRequestDelegate : RestRequest
 						if (argument is not null && ResolveBinder(argument) is IDtoBinder binder)
 							binder.Invoke(argument, requestArgs);
 						else
-							Serializer.Merge(argument, requestArgs);
+							Serializer.MergeRequest(argument, requestArgs);
 
 						arguments.Add(argument);
+					}
+					catch (ValidationException)
+					{
+						/*
+						 * It already names the field.
+						 */
+						throw;
 					}
 					catch
 					{
@@ -241,7 +249,7 @@ internal sealed class ServiceRequestDelegate : RestRequest
 						if (binder is not null)
 							binder.Invoke(argument, requestArgs ?? new Dictionary<string, object?>());
 						else
-							Serializer.Merge(argument, requestArgs);
+							Serializer.MergeRequest(argument, requestArgs);
 
 						arguments.Add(argument);
 					}
@@ -262,7 +270,7 @@ internal sealed class ServiceRequestDelegate : RestRequest
 		if (!requestParams.TryGetValue(parameter.Name, out object? value) || value is null)
 			return null;
 
-		return Types.Convert(value, parameter.ParameterType);
+		return new RequestMerger().Read(value, parameter.ParameterType, parameter.Name);
 	}
 	/// <summary>
 	/// This method parses Request arguments into JsonNode.

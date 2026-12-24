@@ -95,5 +95,23 @@ namespace Connected.Net.Rest {
                 return ResourceManager.GetString("ValParseRequestArguments", resourceCulture);
             }
         }
+        
+        /// <summary>
+        ///   Looks up a localized string similar to The value of the &apos;{0}&apos; field cannot be read: &apos;{1}&apos;..
+        /// </summary>
+        internal static string ValUnreadableValue {
+            get {
+                return ResourceManager.GetString("ValUnreadableValue", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   Looks up a localized string similar to The body of the request must be an object with the names of the fields..
+        /// </summary>
+        internal static string ValBodyNotObject {
+            get {
+                return ResourceManager.GetString("ValBodyNotObject", resourceCulture);
+            }
+        }
     }
 }

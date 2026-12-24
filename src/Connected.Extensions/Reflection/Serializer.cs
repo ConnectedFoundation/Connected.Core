@@ -57,6 +57,21 @@ public static class Serializer
 		return destination;
 	}
 
+	/// <summary>
+	/// Writes the values of a request into an object. Unlike <see cref="Merge{T}(T, object?[])"/>, a value that cannot be read is refused.
+	/// </summary>
+	/// <param name="destination">The object to write to.</param>
+	/// <param name="request">The values by the name of their field.</param>
+	/// <returns>The object written to.</returns>
+	/// <exception cref="System.ComponentModel.DataAnnotations.ValidationException">Thrown when a value cannot be read; the message names the field and the value.</exception>
+	internal static T MergeRequest<T>(T destination, IDictionary<string, object?> request)
+	{
+		if (destination is not null)
+			new RequestMerger().Merge(destination, request);
+
+		return destination;
+	}
+
 	public static T Merge<T>(params object?[] sources)
 	{
 		var instance = Activator.CreateInstance<T>();
